@@ -72,9 +72,11 @@ fun RulesScreen(
     policy: DetoxPolicy,
     isCurrentlyLocked: Boolean,
     personalGoalNote: String,
+    silenceNotifications: Boolean,
     perms: PermissionStatus,
     onPolicyChange: (DetoxPolicy) -> Unit,
-    onGoalNoteChange: (String) -> Unit
+    onGoalNoteChange: (String) -> Unit,
+    onSilenceNotificationsChange: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
     var showEssentialPicker by remember { mutableStateOf(false) }
@@ -520,6 +522,28 @@ fun RulesScreen(
                 onCheckedChange = { tryUpdatePolicy(policy.copy(strictMode = it)) }
             )
 
+            ToggleRow(
+                title = "Odak ve kilitte bildirimleri sustur",
+                subtitle = "Aramalar, mesajlar ve alarmlar açık kalır; diğer tüm bildirimler gizlenir",
+                checked = silenceNotifications,
+                onCheckedChange = { checked ->
+                    onSilenceNotificationsChange(checked)
+                    if (checked && !perms.dndAccess) {
+                        PermissionHelper.openDndPolicySettings(context)
+                    }
+                }
+            )
+            if (silenceNotifications && !perms.dndAccess) {
+                Text(
+                    text = "Rahatsız Etme izni gerekli — açmak için dokun →",
+                    color = DetoxColors.Signal,
+                    fontSize = 11.5.sp,
+                    modifier = Modifier
+                        .padding(bottom = 8.dp)
+                        .clickable { PermissionHelper.openDndPolicySettings(context) }
+                )
+            }
+
             Spacer(Modifier.height(6.dp))
             Row(
                 modifier = Modifier
@@ -612,6 +636,7 @@ fun RulesScreen(
 
             PermRow("Kullanım erişimi", perms.usageAccess) { PermissionHelper.openUsageAccessSettings(context) }
             PermRow("Üstte gösterme", perms.overlayAllowed) { PermissionHelper.openOverlaySettings(context) }
+            PermRow("Rahatsız Etme (bildirim susturma)", perms.dndAccess) { PermissionHelper.openDndPolicySettings(context) }
             PermRow("Pil ayarı (arka plan)", perms.batteryExempt) { PermissionHelper.openBatterySettings(context) }
         }
 

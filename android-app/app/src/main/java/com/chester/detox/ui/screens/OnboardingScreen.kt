@@ -224,7 +224,13 @@ fun OnboardingScreen(
                         ) { PermissionHelper.openOverlaySettings(context) }
 
                         OnboardingPermCard(
-                            title = "3. Pil ayarı (önerilir)",
+                            title = "3. Bildirim susturma (isteğe bağlı)",
+                            subtitle = "Odak ve kilitte aramalar dışındaki bildirimleri susturur",
+                            granted = perms.dndAccess
+                        ) { PermissionHelper.openDndPolicySettings(context) }
+
+                        OnboardingPermCard(
+                            title = "4. Pil ayarı (önerilir)",
                             subtitle = "Sistemin arka plan servisini kapatmasını önler",
                             granted = perms.batteryExempt
                         ) { PermissionHelper.openBatterySettings(context) }

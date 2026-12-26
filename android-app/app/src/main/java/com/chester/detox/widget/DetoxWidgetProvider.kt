@@ -11,6 +11,7 @@ import android.widget.RemoteViews
 import com.chester.detox.MainActivity
 import com.chester.detox.R
 import com.chester.detox.data.DetoxStore
+import com.chester.detox.engine.DndController
 import com.chester.detox.engine.PermissionHelper
 import com.chester.detox.engine.RustCoreBridge
 import com.chester.detox.engine.UsageTracker
@@ -35,6 +36,7 @@ class DetoxWidgetProvider : AppWidgetProvider() {
         if (intent.action == ACTION_QUICK_FOCUS_2H) {
             val store = DetoxStore(context)
             store.startFocusSession(120)
+            DndController.syncDndState(context, store, true)
             DetoxMonitorService.ensureStarted(context)
             refreshAll(context)
         }

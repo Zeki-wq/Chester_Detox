@@ -1,6 +1,7 @@
 package com.chester.detox.engine
 
 import android.app.AppOpsManager
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -11,7 +12,8 @@ import android.provider.Settings
 data class PermissionStatus(
     val usageAccess: Boolean,
     val overlayAllowed: Boolean,
-    val batteryExempt: Boolean
+    val batteryExempt: Boolean,
+    val dndAccess: Boolean
 ) {
     val coreReady: Boolean get() = usageAccess && overlayAllowed
 }
@@ -22,7 +24,8 @@ object PermissionHelper {
         return PermissionStatus(
             usageAccess = hasUsageStatsPermission(context),
             overlayAllowed = Settings.canDrawOverlays(context),
-            batteryExempt = isIgnoringBatteryOptimizations(context)
+            batteryExempt = isIgnoringBatteryOptimizations(context),
+            dndAccess = hasDndPolicyAccess(context)
         )
     }
 
@@ -41,6 +44,11 @@ object PermissionHelper {
         return pm.isIgnoringBatteryOptimizations(context.packageName)
     }
 
+    fun hasDndPolicyAccess(context: Context): Boolean {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return false
+        return nm.isNotificationPolicyAccessGranted
+    }
+
     fun openUsageAccessSettings(context: Context) {
         val intent = Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         try { context.startActivity(intent) } catch (_: Throwable) {}
@@ -56,6 +64,16 @@ object PermissionHelper {
 
     fun openBatterySettings(context: Context) {
         val intent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            context.startActivity(intent)
+        } catch (_: Throwable) {
+            openAppDetailsSettings(context)
+        }
+    }
+
+    fun openDndPolicySettings(context: Context) {
+        val intent = Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         try {
             context.startActivity(intent)

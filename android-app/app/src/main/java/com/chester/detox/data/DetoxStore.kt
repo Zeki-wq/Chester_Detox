@@ -54,6 +54,54 @@ class DetoxStore(context: Context) {
         prefs.edit().putString(KEY_GOAL_NOTE, note.trim().take(120)).apply()
     }
 
+    fun isSilenceNotificationsEnabled(): Boolean = prefs.getBoolean(KEY_SILENCE_NOTIFS, true)
+
+    fun setSilenceNotificationsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SILENCE_NOTIFS, enabled).apply()
+    }
+
+    fun isDndOwnedByApp(): Boolean = prefs.getBoolean(KEY_DND_OWNED, false)
+
+    fun setDndOwnedByApp(owned: Boolean) {
+        prefs.edit().putBoolean(KEY_DND_OWNED, owned).apply()
+    }
+
+    data class DndSnapshot(
+        val filter: Int,
+        val priorityCategories: Int,
+        val callSenders: Int,
+        val messageSenders: Int,
+        val suppressedVisualEffects: Int
+    )
+
+    fun saveDndPreviousState(
+        filter: Int,
+        priorityCategories: Int,
+        callSenders: Int,
+        messageSenders: Int,
+        suppressedVisualEffects: Int
+    ) {
+        prefs.edit()
+            .putBoolean(KEY_DND_HAS_SNAP, true)
+            .putInt(KEY_DND_PREV_FILTER, filter)
+            .putInt(KEY_DND_PREV_CATS, priorityCategories)
+            .putInt(KEY_DND_PREV_CALLS, callSenders)
+            .putInt(KEY_DND_PREV_MSGS, messageSenders)
+            .putInt(KEY_DND_PREV_SUPP, suppressedVisualEffects)
+            .apply()
+    }
+
+    fun loadDndPreviousState(): DndSnapshot? {
+        if (!prefs.getBoolean(KEY_DND_HAS_SNAP, false)) return null
+        return DndSnapshot(
+            filter = prefs.getInt(KEY_DND_PREV_FILTER, 1),
+            priorityCategories = prefs.getInt(KEY_DND_PREV_CATS, 0),
+            callSenders = prefs.getInt(KEY_DND_PREV_CALLS, 0),
+            messageSenders = prefs.getInt(KEY_DND_PREV_MSGS, 0),
+            suppressedVisualEffects = prefs.getInt(KEY_DND_PREV_SUPP, 0)
+        )
+    }
+
     fun loadPolicy(systemEssentials: Set<String> = emptySet()): DetoxPolicy {
         val nowElapsed = SystemClock.elapsedRealtime()
         val limit = prefs.getInt(KEY_LIMIT_MIN, 120).coerceIn(15, 720)
@@ -361,5 +409,13 @@ class DetoxStore(context: Context) {
         private const val KEY_ANCHOR_ELAPSED = "anchor_elapsed_ms"
         private const val KEY_CLOCK_TAMPERED = "clock_tampered"
         private const val KEY_TEMP_UNLOCK_UNTIL = "temp_unlock_until_elapsed"
+        private const val KEY_SILENCE_NOTIFS = "silence_notifs_enabled"
+        private const val KEY_DND_OWNED = "dnd_owned_by_app"
+        private const val KEY_DND_HAS_SNAP = "dnd_has_snapshot"
+        private const val KEY_DND_PREV_FILTER = "dnd_prev_filter"
+        private const val KEY_DND_PREV_CATS = "dnd_prev_cats"
+        private const val KEY_DND_PREV_CALLS = "dnd_prev_calls"
+        private const val KEY_DND_PREV_MSGS = "dnd_prev_msgs"
+        private const val KEY_DND_PREV_SUPP = "dnd_prev_supp"
     }
 }

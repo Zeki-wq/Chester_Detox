@@ -24,6 +24,7 @@ import com.chester.detox.MainActivity
 import com.chester.detox.R
 import com.chester.detox.data.DetoxStore
 import com.chester.detox.engine.DetoxNotifier
+import com.chester.detox.engine.DndController
 import com.chester.detox.engine.PermissionHelper
 import com.chester.detox.engine.RustCoreBridge
 import com.chester.detox.engine.UsageTracker
@@ -63,12 +64,29 @@ class DetoxMonitorService : Service() {
                 Intent.ACTION_SCREEN_OFF -> {
                     isScreenInteractive = false
                     handler.removeCallbacks(pollTask)
+                    if (store.isDndOwnedByApp()) {
+                        handler.removeCallbacks(screenOffDndTask)
+                        handler.postDelayed(screenOffDndTask, 60_000L)
+                    }
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     isScreenInteractive = true
+                    handler.removeCallbacks(screenOffDndTask)
                     handler.removeCallbacks(pollTask)
                     handler.post(pollTask)
                 }
+            }
+        }
+    }
+
+    private val screenOffDndTask = object : Runnable {
+        override fun run() {
+            if (!isRunning || isScreenInteractive) return
+            try {
+                syncDndOnly()
+            } catch (_: Throwable) {}
+            if (store.isDndOwnedByApp()) {
+                handler.postDelayed(this, 60_000L)
             }
         }
     }
@@ -118,6 +136,7 @@ class DetoxMonitorService : Service() {
     override fun onDestroy() {
         isRunning = false
         handler.removeCallbacks(pollTask)
+        handler.removeCallbacks(screenOffDndTask)
         try {
             unregisterReceiver(screenReceiver)
         } catch (_: Throwable) {}
@@ -126,9 +145,35 @@ class DetoxMonitorService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun syncDndOnly() {
+        if (store.isTemporaryUnlockActive()) {
+            DndController.syncDndState(this, store, false)
+            return
+        }
+        val policy = store.loadPolicy(systemEssentials)
+        val cal = Calendar.getInstance()
+        val minuteOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val decision = RustCoreBridge.evaluate(
+            policy,
+            AccessRequest(
+                packageName = "",
+                usedSecondsToday = cachedUsageSeconds,
+                currentMinuteOfDay = minuteOfDay,
+                dayOfWeekZeroMon = currentDayOfWeekZeroMon(),
+                currentEpochDay = currentLocalEpochDay(),
+                nowElapsedMs = SystemClock.elapsedRealtime(),
+                clockTampered = store.updateClockAnchorAndCheckTamper()
+            )
+        )
+        DndController.syncDndState(this, store, decision.essentialModeActive)
+    }
+
     private fun checkForegroundAndEnforce() {
         if (!PermissionHelper.hasUsageStatsPermission(this)) return
-        if (store.isTemporaryUnlockActive()) return
+        if (store.isTemporaryUnlockActive()) {
+            DndController.syncDndState(this, store, false)
+            return
+        }
 
         val nowElapsed = SystemClock.elapsedRealtime()
         val policy = store.loadPolicy(systemEssentials)
@@ -149,8 +194,6 @@ class DetoxMonitorService : Service() {
         }
 
         val fgPkg = detectForegroundPackage()
-        if (fgPkg.isEmpty() || fgPkg == packageName) return
-
         val clockTampered = store.updateClockAnchorAndCheckTamper()
         val cal = Calendar.getInstance()
         val minuteOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
@@ -164,13 +207,18 @@ class DetoxMonitorService : Service() {
                 dayOfWeekZeroMon = currentDayOfWeekZeroMon(),
                 currentEpochDay = epochDay,
                 nowElapsedMs = nowElapsed,
-                frictionGraceActive = store.isFrictionGraceActive(fgPkg),
+                frictionGraceActive = if (fgPkg.isNotEmpty()) store.isFrictionGraceActive(fgPkg) else false,
                 clockTampered = clockTampered
             )
         )
 
+        // Silence non-essential notifications via DND while locked, and auto-restore when unlocked
+        DndController.syncDndState(this, store, decision.essentialModeActive)
+
         // Smart alerts: 10 dk left, 2 dk left, Limit reached (each once/day)
         DetoxNotifier.handleAlertTier(this, store, decision.alertTier)
+
+        if (fgPkg.isEmpty() || fgPkg == packageName) return
 
         if (!decision.allow) {
             if (nowElapsed - lastBlockedElapsed < 650L) return

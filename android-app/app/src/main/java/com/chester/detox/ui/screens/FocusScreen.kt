@@ -62,6 +62,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.chester.detox.engine.PermissionHelper
 import com.chester.detox.engine.RustCoreBridge
 import com.chester.detox.engine.UsageTracker
 import com.chester.detox.model.AccessDecision
@@ -92,6 +93,8 @@ fun FocusScreen(
     usedSecondsToday: Long,
     initialDecision: AccessDecision,
     personalGoalNote: String,
+    silenceNotifications: Boolean,
+    hasDndAccess: Boolean,
     onStartTimedFocus: (Int) -> Unit,
     onStartPomodoro: (focusMins: Int, breakMins: Int, cycles: Int) -> Unit,
     onStopFocusOrPomodoro: () -> Unit,
@@ -270,6 +273,26 @@ fun FocusScreen(
                         fontSize = 13.5.sp,
                         textAlign = TextAlign.Center
                     )
+                }
+
+                if (isLocked && silenceNotifications) {
+                    Spacer(Modifier.height(14.dp))
+                    if (hasDndAccess) {
+                        Text(
+                            text = "Bildirimler susturuldu • Aramalar ve mesajlar açık",
+                            color = DetoxColors.InkMuted,
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    } else {
+                        Text(
+                            text = "Bildirimleri susturmak için Rahatsız Etme iznini aç →",
+                            color = DetoxColors.Signal,
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.clickable { PermissionHelper.openDndPolicySettings(context) }
+                        )
+                    }
                 }
 
                 if (hasActiveTimer) {

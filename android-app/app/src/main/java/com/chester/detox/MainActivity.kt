@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.chester.detox.data.DetoxStore
 import com.chester.detox.engine.AppUpdater
+import com.chester.detox.engine.DndController
 import com.chester.detox.engine.PermissionHelper
 import com.chester.detox.engine.RustCoreBridge
 import com.chester.detox.engine.UpdateCheckResult
@@ -135,6 +136,7 @@ private fun ChesterDetoxApp(resumeTick: Int, externalTab: Int) {
     var selectedTab by remember { mutableIntStateOf(externalTab.coerceIn(0, 3)) }
     var policy by remember { mutableStateOf(store.loadPolicy(systemEssentials)) }
     var goalNote by remember { mutableStateOf(store.getPersonalGoalNote()) }
+    var silenceNotifications by remember { mutableStateOf(store.isSilenceNotificationsEnabled()) }
     var perms by remember { mutableStateOf(PermissionHelper.checkAll(context)) }
     var usage by remember { mutableStateOf(UsageSummary(0L, emptyList())) }
     var refreshCounter by remember { mutableIntStateOf(0) }
@@ -150,6 +152,7 @@ private fun ChesterDetoxApp(resumeTick: Int, externalTab: Int) {
         perms = PermissionHelper.checkAll(context)
         policy = store.loadPolicy(systemEssentials)
         goalNote = store.getPersonalGoalNote()
+        silenceNotifications = store.isSilenceNotificationsEnabled()
         if (perms.usageAccess) {
             DetoxMonitorService.ensureStarted(context)
             val u = UsageTracker.queryTodayUsage(context)
@@ -222,6 +225,10 @@ private fun ChesterDetoxApp(resumeTick: Int, externalTab: Int) {
     )
     val streakDays = store.computeStreak(decision.effectiveLimitMinutes)
 
+    LaunchedEffect(decision.essentialModeActive, silenceNotifications, perms.dndAccess) {
+        DndController.syncDndState(context, store, decision.essentialModeActive)
+    }
+
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
@@ -268,6 +275,7 @@ private fun ChesterDetoxApp(resumeTick: Int, externalTab: Int) {
                     },
                     onStartFocusSession = { mins ->
                         policy = store.startFocusSession(mins)
+                        DndController.syncDndState(context, store, true)
                         DetoxMonitorService.ensureStarted(context)
                         DetoxWidgetProvider.refreshAll(context)
                         selectedTab = 1
@@ -283,18 +291,23 @@ private fun ChesterDetoxApp(resumeTick: Int, externalTab: Int) {
                     usedSecondsToday = usage.totalUsedSeconds,
                     initialDecision = decision,
                     personalGoalNote = goalNote,
+                    silenceNotifications = silenceNotifications,
+                    hasDndAccess = perms.dndAccess,
                     onStartTimedFocus = { mins ->
                         policy = store.startFocusSession(mins)
+                        DndController.syncDndState(context, store, true)
                         DetoxMonitorService.ensureStarted(context)
                         DetoxWidgetProvider.refreshAll(context)
                     },
                     onStartPomodoro = { focusMins, breakMins, cycles ->
                         policy = store.startPomodoro(focusMins, breakMins, cycles)
+                        DndController.syncDndState(context, store, true)
                         DetoxMonitorService.ensureStarted(context)
                         DetoxWidgetProvider.refreshAll(context)
                     },
                     onStopFocusOrPomodoro = {
                         policy = store.stopFocusAndPomodoro()
+                        DndController.syncDndState(context, store, false)
                         DetoxWidgetProvider.refreshAll(context)
                     },
                     onPolicyChange = { updated ->
@@ -308,6 +321,7 @@ private fun ChesterDetoxApp(resumeTick: Int, externalTab: Int) {
                     policy = policy,
                     isCurrentlyLocked = decision.essentialModeActive,
                     personalGoalNote = goalNote,
+                    silenceNotifications = silenceNotifications,
                     perms = perms,
                     onPolicyChange = { updated ->
                         policy = updated
@@ -317,6 +331,11 @@ private fun ChesterDetoxApp(resumeTick: Int, externalTab: Int) {
                     onGoalNoteChange = { note ->
                         goalNote = note
                         store.setPersonalGoalNote(note)
+                    },
+                    onSilenceNotificationsChange = { enabled ->
+                        silenceNotifications = enabled
+                        store.setSilenceNotificationsEnabled(enabled)
+                        DndController.syncDndState(context, store, decision.essentialModeActive)
                     }
                 )
 

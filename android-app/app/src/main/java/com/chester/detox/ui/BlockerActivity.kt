@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import com.chester.detox.MainActivity
 import com.chester.detox.data.DetoxStore
 import com.chester.detox.engine.AppIconCache
+import com.chester.detox.engine.DndController
 import com.chester.detox.engine.RustCoreBridge
 import com.chester.detox.model.BlockReason
 import com.chester.detox.model.formatMinutesTr
@@ -98,6 +99,7 @@ class BlockerActivity : ComponentActivity() {
                     },
                     onEmergencyUnlock = {
                         store.grantTemporaryUnlock(5)
+                        DndController.syncDndState(this, store, false)
                         finish()
                     }
                 )
