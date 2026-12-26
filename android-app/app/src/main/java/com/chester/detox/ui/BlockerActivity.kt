@@ -75,6 +75,7 @@ class BlockerActivity : ComponentActivity() {
         val reason = BlockReason.fromRust(intent.getStringExtra(EXTRA_REASON) ?: "DAILY_LIMIT_REACHED")
         val usedMins = intent.getIntExtra(EXTRA_USED_MINUTES, policy.dailyLimitMinutes)
         val unlockMins = intent.getIntExtra(EXTRA_UNLOCK_MINUTES, 0)
+        val goalNote = intent.getStringExtra(EXTRA_GOAL_NOTE) ?: store.getPersonalGoalNote()
 
         setContent {
             ChesterDetoxTheme {
@@ -84,12 +85,13 @@ class BlockerActivity : ComponentActivity() {
                     reason = reason,
                     usedMinutes = usedMins,
                     unlockMinutes = unlockMins,
+                    goalNote = goalNote,
                     hasPin = policy.pinHash != null,
                     pinHash = policy.pinHash,
                     onGoEssentialHome = {
                         val main = Intent(this, MainActivity::class.java).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                            putExtra(MainActivity.EXTRA_START_TAB, 2)
+                            putExtra(MainActivity.EXTRA_START_TAB, 1)
                         }
                         startActivity(main)
                         finish()
@@ -110,6 +112,7 @@ class BlockerActivity : ComponentActivity() {
         const val EXTRA_USED_MINUTES = "extra_used_minutes"
         const val EXTRA_LIMIT_MINUTES = "extra_limit_minutes"
         const val EXTRA_UNLOCK_MINUTES = "extra_unlock_minutes"
+        const val EXTRA_GOAL_NOTE = "extra_goal_note"
     }
 }
 
@@ -120,6 +123,7 @@ private fun BlockerShieldScreen(
     reason: BlockReason,
     usedMinutes: Int,
     unlockMinutes: Int,
+    goalNote: String,
     hasPin: Boolean,
     pinHash: Long?,
     onGoEssentialHome: () -> Unit,
@@ -132,18 +136,21 @@ private fun BlockerShieldScreen(
     }
 
     val headline = when (reason) {
-        BlockReason.ANTI_BYPASS_PROTECTION -> "Ayarlar kilitli"
         BlockReason.FOCUS_SESSION_ACTIVE -> "Odak süresi aktif"
+        BlockReason.POMODORO_FOCUS_ACTIVE -> "Pomodoro odağı"
+        BlockReason.SCHEDULED_FOCUS_ACTIVE -> "Zamanlı odak aktif"
         BlockReason.NIGHT_LOCK_ACTIVE -> "Gece kilidi aktif"
         BlockReason.MANUAL_ESSENTIAL_MODE -> "Zorunlu mod aktif"
         BlockReason.CLOCK_TAMPER_LOCK -> "Saat değişikliği algılandı"
-        else -> "Süre doldu"
+        else -> "Günlük süre doldu"
     }
 
     val subtitle = when (reason) {
-        BlockReason.ANTI_BYPASS_PROTECTION -> "Katı koruma açıkken bu ekrana erişilemez."
         BlockReason.FOCUS_SESSION_ACTIVE -> "$appName ${formatMinutesTr(unlockMinutes)} boyunca kapalı."
+        BlockReason.POMODORO_FOCUS_ACTIVE -> "$appName odak turu bitene kadar kapalı."
+        BlockReason.SCHEDULED_FOCUS_ACTIVE -> "$appName planlı odak bitene kadar kapalı."
         BlockReason.NIGHT_LOCK_ACTIVE -> "$appName gece kilidi bitene kadar kapalı."
+        BlockReason.MANUAL_ESSENTIAL_MODE -> "$appName zorunlu mod kapatılana kadar kapalı."
         else -> "$appName yarın 00:00'a kadar kapalı."
     }
 
@@ -199,7 +206,28 @@ private fun BlockerShieldScreen(
             lineHeight = 21.sp
         )
 
-        Spacer(Modifier.height(24.dp))
+        if (goalNote.isNotBlank()) {
+            Spacer(Modifier.height(18.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(DetoxColors.SurfaceElevated)
+                    .border(1.dp, DetoxColors.Hairline, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "“$goalNote”",
+                    color = DetoxColors.Ink,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
 
         Box(
             modifier = Modifier
@@ -210,15 +238,16 @@ private fun BlockerShieldScreen(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             contentAlignment = Alignment.Center
         ) {
-            val infoText = if (reason == BlockReason.FOCUS_SESSION_ACTIVE) {
-                "Kalan odak süresi: ${formatMinutesTr(unlockMinutes)}"
-            } else {
-                "Bugün kullanılan: ${formatMinutesTr(usedMinutes)}  •  Açılış: 00:00"
+            val infoText = when (reason) {
+                BlockReason.FOCUS_SESSION_ACTIVE,
+                BlockReason.POMODORO_FOCUS_ACTIVE,
+                BlockReason.SCHEDULED_FOCUS_ACTIVE -> "Kalan süre: ${formatMinutesTr(unlockMinutes)}"
+                else -> "Bugün kullanılan: ${formatMinutesTr(usedMinutes)}  •  Açılış: 00:00"
             }
             Text(infoText, color = DetoxColors.InkSecondary, fontSize = 13.sp)
         }
 
-        Spacer(Modifier.height(44.dp))
+        Spacer(Modifier.height(36.dp))
 
         Box(
             modifier = Modifier
@@ -240,15 +269,13 @@ private fun BlockerShieldScreen(
         Spacer(Modifier.height(16.dp))
         Text("Telefon, Mesajlar ve 112 açık.", color = DetoxColors.InkMuted, fontSize = 12.5.sp)
 
-        if (reason != BlockReason.ANTI_BYPASS_PROTECTION) {
-            Spacer(Modifier.height(16.dp))
-            Text(
-                text = "Acil durum (5 dk)",
-                color = DetoxColors.InkMuted,
-                fontSize = 12.sp,
-                modifier = Modifier.clickable { showEmergencyDialog = true }
-            )
-        }
+        Spacer(Modifier.height(16.dp))
+        Text(
+            text = "Acil durum (5 dk)",
+            color = DetoxColors.InkMuted,
+            fontSize = 12.sp,
+            modifier = Modifier.clickable { showEmergencyDialog = true }
+        )
     }
 
     if (showEmergencyDialog) {

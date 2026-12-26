@@ -10,12 +10,14 @@ import androidx.core.app.NotificationCompat
 import com.chester.detox.MainActivity
 import com.chester.detox.R
 import com.chester.detox.data.DetoxStore
+import com.chester.detox.model.AlertTier
 
 object DetoxNotifier {
 
     private const val CHANNEL_ID = "chester_detox_alerts"
-    private const val NOTIF_WARN_ID = 2001
-    private const val NOTIF_LOCK_ID = 2002
+    private const val NOTIF_WARN10_ID = 2001
+    private const val NOTIF_WARN2_ID = 2002
+    private const val NOTIF_LOCK_ID = 2003
 
     private fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -26,31 +28,47 @@ object DetoxNotifier {
                     "Chester Detox Uyarıları",
                     NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
-                    description = "Günlük ekran süresi %80 uyarısı ve Zorunlu Mod bildirimleri"
+                    description = "Günlük ekran süresi son dakika uyarıları ve Zorunlu Mod bildirimleri"
                 }
                 nm.createNotificationChannel(ch)
             }
         }
     }
 
-    fun notifyNearLimitOnceToday(context: Context, store: DetoxStore, remainingMinutes: Int) {
-        if (!store.markNotifiedToday("warn80")) return
-        post(
-            context,
-            NOTIF_WARN_ID,
-            "Günlük limitine yaklaştın",
-            "Son $remainingMinutes dakika kaldı. Limit dolunca sadece zorunlu uygulamalar açık kalacak."
-        )
-    }
-
-    fun notifyLockedOnceToday(context: Context, store: DetoxStore) {
-        if (!store.markNotifiedToday("locked")) return
-        post(
-            context,
-            NOTIF_LOCK_ID,
-            "Zorunlu Mod Aktif",
-            "Günlük ekran süren doldu. Yalnızca Telefon, Mesajlar, Haritalar ve seçtiğin zorunlular açık."
-        )
+    fun handleAlertTier(context: Context, store: DetoxStore, tier: AlertTier) {
+        when (tier) {
+            AlertTier.TEN_MINUTES_LEFT -> {
+                if (store.markNotifiedToday("warn10")) {
+                    post(
+                        context,
+                        NOTIF_WARN10_ID,
+                        "Son 10 dakika kaldı",
+                        "Günlük ekran sürenin dolmasına 10 dakika kaldı."
+                    )
+                }
+            }
+            AlertTier.TWO_MINUTES_LEFT -> {
+                if (store.markNotifiedToday("warn2")) {
+                    post(
+                        context,
+                        NOTIF_WARN2_ID,
+                        "Son 2 dakika kaldı",
+                        "2 dakika sonra yalnızca zorunlu uygulamalar açık kalacak."
+                    )
+                }
+            }
+            AlertTier.LIMIT_REACHED -> {
+                if (store.markNotifiedToday("locked")) {
+                    post(
+                        context,
+                        NOTIF_LOCK_ID,
+                        "Süre doldu",
+                        "Zorunlu mod aktif. Telefon, Mesajlar, Haritalar ve seçtiğin zorunlular açık."
+                    )
+                }
+            }
+            AlertTier.NONE -> Unit
+        }
     }
 
     private fun post(context: Context, id: Int, title: String, body: String) {

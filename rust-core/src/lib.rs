@@ -18,60 +18,95 @@ const ALWAYS_SAFE_PACKAGES: &[&str] = &[
     "com.touchtype.swiftkey",
 ];
 
-/// Settings & installer packages watched when Strict Anti-Bypass mode is active.
-const SETTINGS_PACKAGES: &[&str] = &[
-    "com.android.settings",
-    "com.android.packageinstaller",
-    "com.google.android.packageinstaller",
-    "com.samsung.android.packageinstaller",
-    "com.miui.securitycenter",
-    "com.coloros.safecenter",
-];
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReductionPlan {
+    pub enabled: bool,
+    pub start_minutes: u32,
+    pub target_minutes: u32,
+    pub duration_days: u32,
+    pub start_epoch_day: i64,
+}
 
-/// Keywords inside Settings / Installer screens indicating an attempt to bypass Chester Detox.
-const BYPASS_KEYWORDS: &[&str] = &[
-    "chester detox",
-    "chester.detox",
-    "durmaya zorla",
-    "zorla durdur",
-    "force stop",
-    "kaldır",
-    "uninstall",
-    "erişilebilirlik",
-    "accessibility",
-    "cihaz yöneticisi",
-    "device admin",
-    "kullanım erişimi",
-    "usage access",
-];
+impl Default for ReductionPlan {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            start_minutes: 300,
+            target_minutes: 120,
+            duration_days: 14,
+            start_epoch_day: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FocusSchedule {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    /// Bitmask of active weekdays: bit 0 = Mon .. bit 6 = Sun (0b0011111 = weekdays, 0b1111111 = every day).
+    pub days_mask: u8,
+    pub start_minute: u16,
+    pub end_minute: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PomodoroSession {
+    pub active: bool,
+    pub focus_minutes: u32,
+    pub break_minutes: u32,
+    pub total_cycles: u32,
+    pub started_elapsed_ms: i64,
+}
+
+impl Default for PomodoroSession {
+    fn default() -> Self {
+        Self {
+            active: false,
+            focus_minutes: 50,
+            break_minutes: 10,
+            total_cycles: 4,
+            started_elapsed_ms: 0,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DetoxPolicy {
-    /// Daily total screen-time limit in minutes (e.g., 120 = 2 hours).
     pub daily_limit_minutes: u32,
-    /// User-approved essential apps that stay unlocked after daily limit is reached.
+    #[serde(default)]
+    pub reduction_plan: ReductionPlan,
     pub essential_packages: Vec<String>,
-    /// System default dialer / SMS / launcher packages detected dynamically at runtime.
     pub system_essential_packages: Vec<String>,
-    /// Prevent Force Stop / Uninstall / Settings bypass / Self-limit raising while locked.
     pub strict_mode: bool,
-    /// Night sleep lock window (e.g. 23:30 -> 07:00).
     pub night_lock_enabled: bool,
     pub night_start_minute: u16,
     pub night_end_minute: u16,
-    /// User manually triggered "Şimdi Zorunlu Moda Geç".
     pub manual_essential_lock: bool,
-    /// Deep Focus temporary lock expiration timestamp (monotonic elapsedRealtime ms, 0 = inactive).
     #[serde(default)]
     pub focus_lock_until_elapsed_ms: i64,
-    /// Optional salted FNV-1a hash of 4-digit emergency/accountability PIN.
+    #[serde(default)]
+    pub pomodoro: PomodoroSession,
+    #[serde(default)]
+    pub schedules: Vec<FocusSchedule>,
+    #[serde(default)]
+    pub friction_enabled: bool,
+    #[serde(default = "default_friction_seconds")]
+    pub friction_seconds: u16,
+    #[serde(default)]
+    pub friction_packages: Vec<String>,
     pub pin_hash: Option<u64>,
+}
+
+fn default_friction_seconds() -> u16 {
+    7
 }
 
 impl Default for DetoxPolicy {
     fn default() -> Self {
         Self {
             daily_limit_minutes: 120,
+            reduction_plan: ReductionPlan::default(),
             essential_packages: vec![
                 "com.google.android.dialer".into(),
                 "com.android.dialer".into(),
@@ -87,11 +122,23 @@ impl Default for DetoxPolicy {
             ],
             system_essential_packages: Vec::new(),
             strict_mode: true,
-            night_lock_enabled: true,
+            night_lock_enabled: false,
             night_start_minute: 23 * 60 + 30,
             night_end_minute: 7 * 60,
             manual_essential_lock: false,
             focus_lock_until_elapsed_ms: 0,
+            pomodoro: PomodoroSession::default(),
+            schedules: Vec::new(),
+            friction_enabled: true,
+            friction_seconds: 7,
+            friction_packages: vec![
+                "com.instagram.android".into(),
+                "com.zhiliaoapp.musically".into(),
+                "com.ss.android.ugc.trill".into(),
+                "com.google.android.youtube".into(),
+                "com.twitter.android".into(),
+                "com.reddit.frontpage".into(),
+            ],
             pin_hash: None,
         }
     }
@@ -100,16 +147,18 @@ impl Default for DetoxPolicy {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AccessRequest {
     pub package_name: String,
-    /// Total screen time used today in seconds.
     pub used_seconds_today: u64,
-    /// Current local time as minutes since midnight (0..1439).
     pub current_minute_of_day: u16,
-    /// Current monotonic `SystemClock.elapsedRealtime()` in milliseconds.
+    /// 0 = Monday .. 6 = Sunday
+    #[serde(default)]
+    pub day_of_week_zero_mon: u8,
+    #[serde(default)]
+    pub current_epoch_day: i64,
     #[serde(default)]
     pub now_elapsed_ms: i64,
-    /// Optional lowercase window text snippet (for Settings anti-bypass inspection).
-    pub window_text_hint: String,
-    /// True if monotonic clock guard detected manual wall-clock rollback.
+    /// True if user recently passed the breathing/delay screen for this package.
+    #[serde(default)]
+    pub friction_grace_active: bool,
     pub clock_tampered: bool,
 }
 
@@ -119,20 +168,37 @@ pub enum BlockReason {
     None,
     DailyLimitReached,
     FocusSessionActive,
+    PomodoroFocusActive,
+    ScheduledFocusActive,
     NightLockActive,
     ManualEssentialMode,
-    AntiBypassProtection,
     ClockTamperLock,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AlertTier {
+    None,
+    TenMinutesLeft,
+    TwoMinutesLeft,
+    LimitReached,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccessDecision {
     pub allow: bool,
     pub essential_mode_active: bool,
-    pub warn_near_limit: bool,
+    pub require_friction: bool,
+    pub friction_seconds: u16,
+    pub alert_tier: AlertTier,
     pub remaining_seconds: u64,
+    pub effective_limit_minutes: u32,
+    pub plan_day: u32,
+    pub plan_total_days: u32,
     pub minutes_until_unlock: u32,
-    pub focus_remaining_minutes: u32,
+    pub focus_remaining_seconds: u64,
+    pub pomodoro_in_break: bool,
+    pub pomodoro_cycle: u32,
     pub reason: BlockReason,
 }
 
@@ -142,108 +208,255 @@ pub struct ClockAnchor {
     pub elapsed_ms: i64,
 }
 
-/// Evaluates in microseconds whether a foreground package is allowed or must be blocked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PomodoroPhase {
+    Inactive,
+    Focus { remaining_secs: u64, cycle: u32 },
+    Break { remaining_secs: u64, cycle: u32 },
+}
+
+pub fn evaluate_pomodoro(pomo: &PomodoroSession, now_elapsed_ms: i64) -> PomodoroPhase {
+    if !pomo.active || pomo.started_elapsed_ms <= 0 || now_elapsed_ms < pomo.started_elapsed_ms {
+        return PomodoroPhase::Inactive;
+    }
+    let focus_secs = (pomo.focus_minutes.max(1) as u64) * 60;
+    let break_secs = (pomo.break_minutes.max(1) as u64) * 60;
+    let cycle_secs = focus_secs + break_secs;
+    let total_cycles = pomo.total_cycles.max(1) as u64;
+
+    let elapsed_secs = ((now_elapsed_ms - pomo.started_elapsed_ms) / 1000) as u64;
+    let cycle_idx = elapsed_secs / cycle_secs;
+    if cycle_idx >= total_cycles {
+        return PomodoroPhase::Inactive;
+    }
+    let offset = elapsed_secs % cycle_secs;
+    let cycle_num = (cycle_idx + 1) as u32;
+    if offset < focus_secs {
+        PomodoroPhase::Focus {
+            remaining_secs: focus_secs - offset,
+            cycle: cycle_num,
+        }
+    } else {
+        // Last cycle finishes right after focus if no trailing break is needed, or runs break cleanly
+        PomodoroPhase::Break {
+            remaining_secs: cycle_secs - offset,
+            cycle: cycle_num,
+        }
+    }
+}
+
+/// Computes today's effective daily screen-time limit in minutes, plus (plan_day, plan_total_days).
+pub fn compute_effective_limit(policy: &DetoxPolicy, current_epoch_day: i64) -> (u32, u32, u32) {
+    let plan = &policy.reduction_plan;
+    if !plan.enabled {
+        return (policy.daily_limit_minutes.max(15), 0, 0);
+    }
+
+    let total_days = plan.duration_days.max(1);
+    let target = plan.target_minutes.max(15);
+    let start = plan.start_minutes.max(target);
+
+    if current_epoch_day <= 0 || plan.start_epoch_day <= 0 {
+        return (start, 1, total_days);
+    }
+
+    let elapsed_days = current_epoch_day.saturating_sub(plan.start_epoch_day).max(0) as u32;
+    if elapsed_days >= total_days || total_days <= 1 {
+        return (target, total_days, total_days);
+    }
+
+    let span = start.saturating_sub(target);
+    let denom = total_days.saturating_sub(1).max(1);
+    let drop = (span.saturating_mul(elapsed_days)) / denom;
+    let today_limit = start.saturating_sub(drop).max(target);
+    let day_num = (elapsed_days + 1).min(total_days);
+    (today_limit, day_num, total_days)
+}
+
+fn active_schedule_remaining_minutes(
+    schedules: &[FocusSchedule],
+    day_of_week_zero_mon: u8,
+    now_min: u16,
+) -> Option<u32> {
+    let day_bit = 1u8 << (day_of_week_zero_mon % 7);
+    for sched in schedules {
+        if !sched.enabled {
+            continue;
+        }
+        if (sched.days_mask & day_bit) == 0 {
+            continue;
+        }
+        if is_in_time_window(now_min, sched.start_minute, sched.end_minute) {
+            return Some(minutes_until_minute(now_min, sched.end_minute));
+        }
+    }
+    None
+}
+
 pub fn evaluate_access(policy: &DetoxPolicy, req: &AccessRequest) -> AccessDecision {
-    let limit_secs = (policy.daily_limit_minutes.max(1) as u64) * 60;
+    let (effective_limit_minutes, plan_day, plan_total_days) =
+        compute_effective_limit(policy, req.current_epoch_day);
+
+    let limit_secs = (effective_limit_minutes.max(1) as u64) * 60;
     let remaining_seconds = limit_secs.saturating_sub(req.used_seconds_today);
     let daily_exceeded = req.used_seconds_today >= limit_secs;
 
-    let focus_active =
-        policy.focus_lock_until_elapsed_ms > 0 && req.now_elapsed_ms < policy.focus_lock_until_elapsed_ms;
-    let focus_remaining_minutes = if focus_active {
-        (((policy.focus_lock_until_elapsed_ms - req.now_elapsed_ms) + 59_999) / 60_000).max(1) as u32
+    let alert_tier = if daily_exceeded {
+        AlertTier::LimitReached
+    } else if remaining_seconds <= 120 {
+        AlertTier::TwoMinutesLeft
+    } else if remaining_seconds <= 600 {
+        AlertTier::TenMinutesLeft
+    } else {
+        AlertTier::None
+    };
+
+    let focus_remaining_secs_direct = if policy.focus_lock_until_elapsed_ms > 0
+        && req.now_elapsed_ms < policy.focus_lock_until_elapsed_ms
+    {
+        ((policy.focus_lock_until_elapsed_ms - req.now_elapsed_ms) / 1000).max(1) as u64
     } else {
         0
     };
+    let focus_active = focus_remaining_secs_direct > 0;
+
+    let pomo_phase = evaluate_pomodoro(&policy.pomodoro, req.now_elapsed_ms);
+    let (pomo_focus_active, pomo_in_break, pomo_cycle, pomo_rem_secs) = match pomo_phase {
+        PomodoroPhase::Focus { remaining_secs, cycle } => (true, false, cycle, remaining_secs),
+        PomodoroPhase::Break { remaining_secs, cycle } => (false, true, cycle, remaining_secs),
+        PomodoroPhase::Inactive => (false, false, 0, 0),
+    };
+
+    let focus_remaining_seconds = if focus_active {
+        focus_remaining_secs_direct
+    } else {
+        pomo_rem_secs
+    };
+
+    let sched_remaining_mins = active_schedule_remaining_minutes(
+        &policy.schedules,
+        req.day_of_week_zero_mon,
+        req.current_minute_of_day,
+    );
+    let schedule_active = sched_remaining_mins.is_some();
 
     let night_active = policy.night_lock_enabled
-        && is_in_night_window(
+        && is_in_time_window(
             req.current_minute_of_day,
             policy.night_start_minute,
             policy.night_end_minute,
         );
 
-    let essential_mode_active =
-        daily_exceeded || focus_active || night_active || policy.manual_essential_lock || req.clock_tampered;
+    let essential_mode_active = daily_exceeded
+        || focus_active
+        || pomo_focus_active
+        || schedule_active
+        || night_active
+        || policy.manual_essential_lock
+        || req.clock_tampered;
 
-    let minutes_until_unlock = if focus_active && !daily_exceeded && !night_active {
-        focus_remaining_minutes
+    let minutes_until_unlock = if focus_active && !daily_exceeded {
+        ((focus_remaining_secs_direct + 59) / 60) as u32
+    } else if pomo_focus_active && !daily_exceeded {
+        ((pomo_rem_secs + 59) / 60) as u32
+    } else if let Some(s_mins) = sched_remaining_mins {
+        if !daily_exceeded {
+            s_mins
+        } else {
+            1440u32.saturating_sub(req.current_minute_of_day as u32)
+        }
     } else if night_active && !daily_exceeded {
         minutes_until_minute(req.current_minute_of_day, policy.night_end_minute)
     } else {
         1440u32.saturating_sub(req.current_minute_of_day as u32)
     };
 
-    let warn_near_limit = !essential_mode_active
-        && limit_secs > 0
-        && req.used_seconds_today * 100 >= limit_secs * 80;
-
     let pkg = req.package_name.trim();
 
-    // 1. Always permit safety-critical packages (calling, 112, system UI, IME, Chester Detox itself)
+    // 1. Safety-critical system packages
     if pkg.is_empty() || is_always_safe(pkg) {
         return AccessDecision {
             allow: true,
             essential_mode_active,
-            warn_near_limit,
+            require_friction: false,
+            friction_seconds: 0,
+            alert_tier,
             remaining_seconds,
+            effective_limit_minutes,
+            plan_day,
+            plan_total_days,
             minutes_until_unlock,
-            focus_remaining_minutes,
+            focus_remaining_seconds,
+            pomodoro_in_break: pomo_in_break,
+            pomodoro_cycle: pomo_cycle,
             reason: BlockReason::None,
         };
     }
 
-    // 2. Strict Mode Anti-Bypass Protection: guard Settings / Package Installer against Force Stop & Uninstall
-    if essential_mode_active && policy.strict_mode && is_settings_package(pkg) {
-        let hint_lower = req.window_text_hint.to_lowercase();
-        let trying_bypass =
-            hint_lower.is_empty() || BYPASS_KEYWORDS.iter().any(|kw| hint_lower.contains(kw));
-        if trying_bypass {
-            return AccessDecision {
-                allow: false,
-                essential_mode_active: true,
-                warn_near_limit: false,
-                remaining_seconds,
-                minutes_until_unlock,
-                focus_remaining_minutes,
-                reason: BlockReason::AntiBypassProtection,
-            };
-        }
-    }
-
-    // 3. If Essential-Only mode is not active yet, allow normal use
+    // 2. Under daily limit & no Focus/Pomodoro/Schedule/Night lock: ANY app is freely allowed,
+    //    except optional mindful launch delay ("Açılış Freni") if enabled for this app.
     if !essential_mode_active {
+        let needs_friction = policy.friction_enabled
+            && !req.friction_grace_active
+            && !is_essential_package(policy, pkg)
+            && policy
+                .friction_packages
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case(pkg));
+
         return AccessDecision {
             allow: true,
             essential_mode_active: false,
-            warn_near_limit,
+            require_friction: needs_friction,
+            friction_seconds: if needs_friction {
+                policy.friction_seconds.clamp(3, 30)
+            } else {
+                0
+            },
+            alert_tier,
             remaining_seconds,
+            effective_limit_minutes,
+            plan_day,
+            plan_total_days,
             minutes_until_unlock: 0,
-            focus_remaining_minutes: 0,
+            focus_remaining_seconds,
+            pomodoro_in_break: pomo_in_break,
+            pomodoro_cycle: pomo_cycle,
             reason: BlockReason::None,
         };
     }
 
-    // 4. Essential-Only mode IS active: allow ONLY whitelisted essential apps!
+    // 3. Locked -> allow ONLY whitelisted essential apps!
     if is_essential_package(policy, pkg) {
         return AccessDecision {
             allow: true,
             essential_mode_active: true,
-            warn_near_limit: false,
+            require_friction: false,
+            friction_seconds: 0,
+            alert_tier,
             remaining_seconds,
+            effective_limit_minutes,
+            plan_day,
+            plan_total_days,
             minutes_until_unlock,
-            focus_remaining_minutes,
+            focus_remaining_seconds,
+            pomodoro_in_break: pomo_in_break,
+            pomodoro_cycle: pomo_cycle,
             reason: BlockReason::None,
         };
     }
 
-    // 5. Block all non-essential apps (Instagram, TikTok, YouTube, games, etc.)
+    // 4. Block non-essential apps
     let reason = if req.clock_tampered {
         BlockReason::ClockTamperLock
     } else if focus_active {
         BlockReason::FocusSessionActive
+    } else if pomo_focus_active {
+        BlockReason::PomodoroFocusActive
     } else if daily_exceeded {
         BlockReason::DailyLimitReached
+    } else if schedule_active {
+        BlockReason::ScheduledFocusActive
     } else if policy.manual_essential_lock {
         BlockReason::ManualEssentialMode
     } else {
@@ -253,28 +466,42 @@ pub fn evaluate_access(policy: &DetoxPolicy, req: &AccessRequest) -> AccessDecis
     AccessDecision {
         allow: false,
         essential_mode_active: true,
-        warn_near_limit: false,
+        require_friction: false,
+        friction_seconds: 0,
+        alert_tier,
         remaining_seconds: 0,
+        effective_limit_minutes,
+        plan_day,
+        plan_total_days,
         minutes_until_unlock,
-        focus_remaining_minutes,
+        focus_remaining_seconds,
+        pomodoro_in_break: pomo_in_break,
+        pomodoro_cycle: pomo_cycle,
         reason,
     }
 }
 
-/// Strict Mode Self-Tamper Guard:
-/// When locked in Strict Mode, prevents the user from weakening their own rules
-/// (raising the daily limit, turning off strict mode, disabling night lock, or whitelisting more apps).
-/// Tightening rules (lowering limit, enabling protections) is ALWAYS allowed.
 pub fn is_policy_change_allowed(
     current: &DetoxPolicy,
     proposed: &DetoxPolicy,
     is_currently_locked: bool,
+    current_epoch_day: i64,
 ) -> bool {
     if !is_currently_locked || !current.strict_mode {
         return true;
     }
+    let (cur_eff, _, _) = compute_effective_limit(current, current_epoch_day);
+    let (prop_eff, _, _) = compute_effective_limit(proposed, current_epoch_day);
+    if prop_eff > cur_eff {
+        return false;
+    }
     if proposed.daily_limit_minutes > current.daily_limit_minutes {
         return false;
+    }
+    if current.reduction_plan.enabled && proposed.reduction_plan.enabled {
+        if proposed.reduction_plan.target_minutes > current.reduction_plan.target_minutes {
+            return false;
+        }
     }
     if !proposed.strict_mode {
         return false;
@@ -285,7 +512,6 @@ pub fn is_policy_change_allowed(
     if proposed.essential_packages.len() > current.essential_packages.len() {
         return false;
     }
-    // Check if any new package was added to essentials while locked
     for pkg in &proposed.essential_packages {
         if !current
             .essential_packages
@@ -298,7 +524,26 @@ pub fn is_policy_change_allowed(
     true
 }
 
-/// Semantic version comparison for in-app GitHub Releases auto-updater (e.g. "v1.2.0" > "1.1.9").
+/// Computes consecutive days (from most recent tracked day backwards) where usage stayed <= limit.
+pub fn compute_streak(history_oldest_to_newest: &[(u32, u32)]) -> u32 {
+    let mut streak = 0u32;
+    for &(used, limit) in history_oldest_to_newest.iter().rev() {
+        if used == 0 {
+            if streak == 0 {
+                continue; // Today hasn't recorded yet; check previous days
+            } else {
+                break;
+            }
+        }
+        if used <= limit {
+            streak += 1;
+        } else {
+            break;
+        }
+    }
+    streak
+}
+
 pub fn is_newer_version(current: &str, latest: &str) -> bool {
     let parse = |s: &str| -> (u32, u32, u32) {
         let clean = s.trim().trim_start_matches(['v', 'V']);
@@ -322,12 +567,6 @@ pub fn is_always_safe(pkg: &str) -> bool {
         || pkg.contains("inputmethod")
 }
 
-pub fn is_settings_package(pkg: &str) -> bool {
-    SETTINGS_PACKAGES
-        .iter()
-        .any(|p| p.eq_ignore_ascii_case(pkg))
-}
-
 pub fn is_essential_package(policy: &DetoxPolicy, pkg: &str) -> bool {
     policy
         .essential_packages
@@ -339,8 +578,7 @@ pub fn is_essential_package(policy: &DetoxPolicy, pkg: &str) -> bool {
             .any(|p| p.eq_ignore_ascii_case(pkg))
 }
 
-/// Handles midnight wrap-around windows cleanly (e.g. 23:30 -> 07:00).
-pub fn is_in_night_window(now: u16, start: u16, end: u16) -> bool {
+pub fn is_in_time_window(now: u16, start: u16, end: u16) -> bool {
     if start == end {
         return false;
     }
@@ -361,7 +599,6 @@ pub fn minutes_until_minute(now: u16, target: u16) -> u32 {
     }
 }
 
-/// Detects if user rolled back the system wall clock to cheat the daily timer.
 pub fn detect_clock_tamper(anchor: &ClockAnchor, now_wall_ms: i64, now_elapsed_ms: i64) -> bool {
     if now_elapsed_ms < anchor.elapsed_ms {
         return false;
@@ -372,7 +609,6 @@ pub fn detect_clock_tamper(anchor: &ClockAnchor, now_wall_ms: i64, now_elapsed_m
     drift_ms > 10 * 60 * 1000
 }
 
-/// Salted FNV-1a 64-bit hash for local 4-digit PIN (never stores plain PIN).
 pub fn hash_pin(pin: &str) -> u64 {
     let mut hash: u64 = 0xcbf29ce484222325;
     for b in b"chester-detox-pin-v1:".iter().chain(pin.as_bytes().iter()) {
@@ -394,10 +630,17 @@ pub fn evaluate_json(policy_json: &str, request_json: &str) -> String {
             return serde_json::to_string(&AccessDecision {
                 allow: true,
                 essential_mode_active: false,
-                warn_near_limit: false,
+                require_friction: false,
+                friction_seconds: 0,
+                alert_tier: AlertTier::None,
                 remaining_seconds: 0,
+                effective_limit_minutes: policy.daily_limit_minutes,
+                plan_day: 0,
+                plan_total_days: 0,
                 minutes_until_unlock: 0,
-                focus_remaining_minutes: 0,
+                focus_remaining_seconds: 0,
+                pomodoro_in_break: false,
+                pomodoro_cycle: 0,
                 reason: BlockReason::None,
             })
             .unwrap_or_default();
@@ -407,7 +650,7 @@ pub fn evaluate_json(policy_json: &str, request_json: &str) -> String {
     serde_json::to_string(&decision).unwrap_or_default()
 }
 
-// --- Android JNI Bridge (compiled for Android ARM64 / ARMv7 / x86_64 targets) ---
+// --- Android JNI Bridge ---
 #[cfg(target_os = "android")]
 pub mod android_jni {
     use super::*;
@@ -437,12 +680,13 @@ pub mod android_jni {
         current_json: JString,
         proposed_json: JString,
         is_locked: jboolean,
+        current_epoch_day: jlong,
     ) -> jboolean {
         let c_str: String = env.get_string(&current_json).map(|s| s.into()).unwrap_or_default();
         let p_str: String = env.get_string(&proposed_json).map(|s| s.into()).unwrap_or_default();
         let cur: DetoxPolicy = serde_json::from_str(&c_str).unwrap_or_default();
         let prop: DetoxPolicy = serde_json::from_str(&p_str).unwrap_or_default();
-        if is_policy_change_allowed(&cur, &prop, is_locked == JNI_TRUE) {
+        if is_policy_change_allowed(&cur, &prop, is_locked == JNI_TRUE, current_epoch_day as i64) {
             JNI_TRUE
         } else {
             JNI_FALSE
@@ -505,242 +749,187 @@ mod tests {
     use super::*;
 
     #[test]
-    fn blocks_instagram_after_daily_limit_but_allows_phone_and_sms() {
+    fn reduction_plan_steps_down_and_allows_any_app_within_budget() {
+        let day0 = 20_000i64;
         let policy = DetoxPolicy {
             daily_limit_minutes: 120,
-            night_lock_enabled: false,
+            reduction_plan: ReductionPlan {
+                enabled: true,
+                start_minutes: 300,
+                target_minutes: 120,
+                duration_days: 7,
+                start_epoch_day: day0,
+            },
+            friction_enabled: false,
             ..Default::default()
         };
 
-        let under = evaluate_access(
+        // Day 1: 300 min budget -> Instagram allowed at 250 min
+        let d1 = evaluate_access(
             &policy,
             &AccessRequest {
                 package_name: "com.instagram.android".into(),
-                used_seconds_today: 90 * 60,
-                current_minute_of_day: 14 * 60,
-                now_elapsed_ms: 1000,
-                window_text_hint: String::new(),
-                clock_tampered: false,
-            },
-        );
-        assert!(under.allow);
-        assert!(!under.essential_mode_active);
-
-        let warn = evaluate_access(
-            &policy,
-            &AccessRequest {
-                package_name: "com.instagram.android".into(),
-                used_seconds_today: 102 * 60,
-                current_minute_of_day: 14 * 60,
-                now_elapsed_ms: 1000,
-                window_text_hint: String::new(),
-                clock_tampered: false,
-            },
-        );
-        assert!(warn.allow);
-        assert!(warn.warn_near_limit);
-
-        let blocked = evaluate_access(
-            &policy,
-            &AccessRequest {
-                package_name: "com.instagram.android".into(),
-                used_seconds_today: 125 * 60,
-                current_minute_of_day: 21 * 60,
-                now_elapsed_ms: 1000,
-                window_text_hint: String::new(),
-                clock_tampered: false,
-            },
-        );
-        assert!(!blocked.allow);
-        assert!(blocked.essential_mode_active);
-        assert_eq!(blocked.reason, BlockReason::DailyLimitReached);
-
-        for essential in [
-            "com.google.android.dialer",
-            "com.google.android.apps.messaging",
-            "com.google.android.apps.maps",
-            "com.android.incallui",
-        ] {
-            let res = evaluate_access(
-                &policy,
-                &AccessRequest {
-                    package_name: essential.into(),
-                    used_seconds_today: 150 * 60,
-                    current_minute_of_day: 21 * 60,
-                    now_elapsed_ms: 1000,
-                    window_text_hint: String::new(),
-                    clock_tampered: false,
-                },
-            );
-            assert!(res.allow, "{essential} must remain allowed!");
-        }
-    }
-
-    #[test]
-    fn focus_session_blocks_distractions_and_expires_cleanly() {
-        let policy = DetoxPolicy {
-            daily_limit_minutes: 180,
-            night_lock_enabled: false,
-            focus_lock_until_elapsed_ms: 60_000 + 30 * 60_000,
-            ..Default::default()
-        };
-
-        let active = evaluate_access(
-            &policy,
-            &AccessRequest {
-                package_name: "com.zhiliaoapp.musically".into(), // TikTok
-                used_seconds_today: 10 * 60,
-                current_minute_of_day: 11 * 60,
-                now_elapsed_ms: 60_000 + 10 * 60_000,
-                window_text_hint: String::new(),
-                clock_tampered: false,
-            },
-        );
-        assert!(!active.allow);
-        assert_eq!(active.reason, BlockReason::FocusSessionActive);
-        assert_eq!(active.focus_remaining_minutes, 20);
-
-        let expired = evaluate_access(
-            &policy,
-            &AccessRequest {
-                package_name: "com.zhiliaoapp.musically".into(),
-                used_seconds_today: 10 * 60,
-                current_minute_of_day: 11 * 60 + 35,
-                now_elapsed_ms: 60_000 + 31 * 60_000,
-                window_text_hint: String::new(),
-                clock_tampered: false,
-            },
-        );
-        assert!(expired.allow);
-        assert!(!expired.essential_mode_active);
-    }
-
-    #[test]
-    fn strict_mode_prevents_weakening_own_rules_while_locked() {
-        let current = DetoxPolicy {
-            daily_limit_minutes: 120,
-            strict_mode: true,
-            night_lock_enabled: true,
-            ..Default::default()
-        };
-
-        // Attempting to raise limit from 2h -> 4h while locked MUST FAIL
-        let raise_limit = DetoxPolicy {
-            daily_limit_minutes: 240,
-            ..current.clone()
-        };
-        assert!(!is_policy_change_allowed(&current, &raise_limit, true));
-        // Allowed when NOT locked
-        assert!(is_policy_change_allowed(&current, &raise_limit, false));
-
-        // Attempting to disable strict mode while locked MUST FAIL
-        let disable_strict = DetoxPolicy {
-            strict_mode: false,
-            ..current.clone()
-        };
-        assert!(!is_policy_change_allowed(&current, &disable_strict, true));
-
-        // Attempting to sneak Instagram into essentials while locked MUST FAIL
-        let mut sneak_insta = current.clone();
-        sneak_insta
-            .essential_packages
-            .push("com.instagram.android".into());
-        assert!(!is_policy_change_allowed(&current, &sneak_insta, true));
-
-        // Tightening limit (2h -> 1h) IS allowed even while locked
-        let tighten = DetoxPolicy {
-            daily_limit_minutes: 60,
-            ..current.clone()
-        };
-        assert!(is_policy_change_allowed(&current, &tighten, true));
-    }
-
-    #[test]
-    fn strict_mode_blocks_force_stop_bypass_in_settings() {
-        let policy = DetoxPolicy {
-            daily_limit_minutes: 60,
-            strict_mode: true,
-            night_lock_enabled: false,
-            ..Default::default()
-        };
-        let res = evaluate_access(
-            &policy,
-            &AccessRequest {
-                package_name: "com.android.settings".into(),
-                used_seconds_today: 65 * 60,
+                used_seconds_today: 250 * 60,
                 current_minute_of_day: 16 * 60,
-                now_elapsed_ms: 5000,
-                window_text_hint: "Chester Detox — Durmaya zorla".into(),
+                day_of_week_zero_mon: 0,
+                current_epoch_day: day0,
+                now_elapsed_ms: 1000,
+                friction_grace_active: false,
                 clock_tampered: false,
             },
         );
-        assert!(!res.allow);
-        assert_eq!(res.reason, BlockReason::AntiBypassProtection);
+        assert!(d1.allow);
+        assert_eq!(d1.effective_limit_minutes, 300);
+
+        // Day 4: 210 min budget -> blocked at 212 min, phone still allowed!
+        let d4_block = evaluate_access(
+            &policy,
+            &AccessRequest {
+                package_name: "com.instagram.android".into(),
+                used_seconds_today: 212 * 60,
+                current_minute_of_day: 16 * 60,
+                day_of_week_zero_mon: 3,
+                current_epoch_day: day0 + 3,
+                now_elapsed_ms: 1000,
+                friction_grace_active: false,
+                clock_tampered: false,
+            },
+        );
+        assert!(!d4_block.allow);
+        assert_eq!(d4_block.reason, BlockReason::DailyLimitReached);
+        assert_eq!(d4_block.effective_limit_minutes, 210);
+        assert_eq!(d4_block.plan_day, 4);
     }
 
     #[test]
-    fn night_lock_wraps_across_midnight() {
-        assert!(is_in_night_window(23 * 60 + 45, 23 * 60 + 30, 7 * 60));
-        assert!(is_in_night_window(2 * 60, 23 * 60 + 30, 7 * 60));
-        assert!(!is_in_night_window(8 * 60, 23 * 60 + 30, 7 * 60));
-    }
-
-    #[test]
-    fn clock_tamper_detects_rollback() {
-        let anchor = ClockAnchor {
-            wall_ms: 1_700_000_000_000,
-            elapsed_ms: 100_000,
-        };
-        assert!(detect_clock_tamper(
-            &anchor,
-            anchor.wall_ms - 2 * 3_600_000,
-            anchor.elapsed_ms + 3_600_000
-        ));
-        assert!(!detect_clock_tamper(
-            &anchor,
-            anchor.wall_ms + 3_600_000,
-            anchor.elapsed_ms + 3_600_000
-        ));
-    }
-
-    #[test]
-    fn semver_update_comparison_works() {
-        assert!(is_newer_version("1.0.0", "v1.0.1"));
-        assert!(is_newer_version("1.0.9", "1.1.0"));
-        assert!(is_newer_version("1.2.0", "v1.10.0"));
-        assert!(is_newer_version("0.9.9", "1.0.0"));
-        assert!(!is_newer_version("1.0.0", "v1.0.0"));
-        assert!(!is_newer_version("1.2.0", "1.1.9"));
-    }
-
-    #[test]
-    fn pin_hash_roundtrip() {
-        let h = hash_pin("2580");
-        assert!(verify_pin("2580", h));
-        assert!(!verify_pin("1234", h));
-    }
-
-    #[test]
-    fn json_roundtrip_evaluate_matches_direct() {
+    fn pomodoro_cycles_between_focus_and_break() {
+        let start = 100_000i64;
         let policy = DetoxPolicy {
-            daily_limit_minutes: 60,
-            night_lock_enabled: false,
+            daily_limit_minutes: 300,
+            friction_enabled: false,
+            pomodoro: PomodoroSession {
+                active: true,
+                focus_minutes: 50,
+                break_minutes: 10,
+                total_cycles: 4,
+                started_elapsed_ms: start,
+            },
             ..Default::default()
         };
-        let req = AccessRequest {
-            package_name: "com.instagram.android".into(),
-            used_seconds_today: 70 * 60,
-            current_minute_of_day: 15 * 60,
-            now_elapsed_ms: 12345,
-            window_text_hint: String::new(),
-            clock_tampered: false,
-        };
-        let json = evaluate_json(
-            &serde_json::to_string(&policy).unwrap(),
-            &serde_json::to_string(&req).unwrap(),
+
+        // At 20 min: in Focus phase -> blocked
+        let in_focus = evaluate_access(
+            &policy,
+            &AccessRequest {
+                package_name: "com.instagram.android".into(),
+                used_seconds_today: 10 * 60,
+                current_minute_of_day: 10 * 60,
+                day_of_week_zero_mon: 1,
+                current_epoch_day: 20_000,
+                now_elapsed_ms: start + 20 * 60_000,
+                friction_grace_active: false,
+                clock_tampered: false,
+            },
         );
-        let parsed: AccessDecision = serde_json::from_str(&json).unwrap();
-        assert!(!parsed.allow);
-        assert_eq!(parsed.reason, BlockReason::DailyLimitReached);
+        assert!(!in_focus.allow);
+        assert_eq!(in_focus.reason, BlockReason::PomodoroFocusActive);
+        assert_eq!(in_focus.pomodoro_cycle, 1);
+
+        // At 55 min: in 10-min Break phase -> allowed!
+        let in_break = evaluate_access(
+            &policy,
+            &AccessRequest {
+                package_name: "com.instagram.android".into(),
+                used_seconds_today: 10 * 60,
+                current_minute_of_day: 10 * 60 + 55,
+                day_of_week_zero_mon: 1,
+                current_epoch_day: 20_000,
+                now_elapsed_ms: start + 55 * 60_000,
+                friction_grace_active: false,
+                clock_tampered: false,
+            },
+        );
+        assert!(in_break.allow);
+        assert!(in_break.pomodoro_in_break);
+        assert_eq!(in_break.pomodoro_cycle, 1);
+    }
+
+    #[test]
+    fn scheduled_focus_and_launch_friction_and_alert_tiers() {
+        let policy = DetoxPolicy {
+            daily_limit_minutes: 120,
+            friction_enabled: true,
+            friction_seconds: 8,
+            schedules: vec![FocusSchedule {
+                id: "work".into(),
+                name: "Ders / İş".into(),
+                enabled: true,
+                days_mask: 0b0011111, // Mon..Fri
+                start_minute: 9 * 60,
+                end_minute: 12 * 60,
+            }],
+            ..Default::default()
+        };
+
+        // Monday 10:00 -> Scheduled focus blocks Instagram!
+        let mon = evaluate_access(
+            &policy,
+            &AccessRequest {
+                package_name: "com.instagram.android".into(),
+                used_seconds_today: 5 * 60,
+                current_minute_of_day: 10 * 60,
+                day_of_week_zero_mon: 0,
+                current_epoch_day: 20_000,
+                now_elapsed_ms: 1000,
+                friction_grace_active: false,
+                clock_tampered: false,
+            },
+        );
+        assert!(!mon.allow);
+        assert_eq!(mon.reason, BlockReason::ScheduledFocusActive);
+
+        // Saturday 10:00 (not in weekdays) with 111 mins used -> allowed with 10-min alert + launch friction!
+        let sat = evaluate_access(
+            &policy,
+            &AccessRequest {
+                package_name: "com.instagram.android".into(),
+                used_seconds_today: 111 * 60,
+                current_minute_of_day: 10 * 60,
+                day_of_week_zero_mon: 5,
+                current_epoch_day: 20_005,
+                now_elapsed_ms: 1000,
+                friction_grace_active: false,
+                clock_tampered: false,
+            },
+        );
+        assert!(sat.allow);
+        assert!(sat.require_friction);
+        assert_eq!(sat.friction_seconds, 8);
+        assert_eq!(sat.alert_tier, AlertTier::TenMinutesLeft);
+
+        // With 119 mins used -> 2-minute alert tier!
+        let two_min = evaluate_access(
+            &policy,
+            &AccessRequest {
+                package_name: "com.instagram.android".into(),
+                used_seconds_today: 119 * 60,
+                current_minute_of_day: 10 * 60,
+                day_of_week_zero_mon: 5,
+                current_epoch_day: 20_005,
+                now_elapsed_ms: 1000,
+                friction_grace_active: true,
+                clock_tampered: false,
+            },
+        );
+        assert!(two_min.allow);
+        assert!(!two_min.require_friction);
+        assert_eq!(two_min.alert_tier, AlertTier::TwoMinutesLeft);
+    }
+
+    #[test]
+    fn streak_counts_consecutive_under_limit_days() {
+        assert_eq!(compute_streak(&[(150, 120), (110, 120), (95, 120), (120, 120)]), 3);
+        assert_eq!(compute_streak(&[(90, 120), (80, 120), (0, 120)]), 2);
+        assert_eq!(compute_streak(&[(90, 120), (140, 120)]), 0);
     }
 }

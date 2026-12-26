@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -99,7 +98,7 @@ fun OnboardingScreen(
                 when (currentStep) {
                     0 -> {
                         Text(
-                            text = "Günlük süre belirle",
+                            text = "Günlük bütçeni seç",
                             color = DetoxColors.Ink,
                             fontSize = 28.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -107,18 +106,18 @@ fun OnboardingScreen(
                         )
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            text = "Bu süre dolduğunda yalnızca arama, mesaj, haritalar ve seçtiğin zorunlu uygulamalar açık kalır.",
+                            text = "Bu süre içinde istediğin her uygulamayı kullanabilirsin. Süre dolunca yalnızca zorunlular açık kalır.",
                             color = DetoxColors.InkSecondary,
                             fontSize = 14.5.sp,
                             lineHeight = 21.sp
                         )
-                        Spacer(Modifier.height(28.dp))
+                        Spacer(Modifier.height(26.dp))
 
                         val presets = listOf(
                             60 to "Sıkı düzen",
-                            90 to "Dengeli",
-                            120 to "Standart",
-                            180 to "Esnek başlangıç"
+                            120 to "Dengeli",
+                            180 to "Esnek başlangıç",
+                            240 to "Kademeli azaltma için rahat başlangıç"
                         )
                         presets.forEach { (mins, desc) ->
                             val selected = policy.dailyLimitMinutes == mins
@@ -159,7 +158,7 @@ fun OnboardingScreen(
 
                     1 -> {
                         Text(
-                            text = "Nasıl çalışır",
+                            text = "İki ayrı mod",
                             color = DetoxColors.Ink,
                             fontSize = 28.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -167,17 +166,17 @@ fun OnboardingScreen(
                         )
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            text = "Arka planda sürekli tarama yapmaz; yalnızca uygulama değiştiğinde devreye girer.",
+                            text = "İster hemen odak kilidi başlat, ister günlük ekran süreni kademeli olarak düşür.",
                             color = DetoxColors.InkSecondary,
                             fontSize = 14.5.sp,
                             lineHeight = 21.sp
                         )
-                        Spacer(Modifier.height(28.dp))
+                        Spacer(Modifier.height(26.dp))
 
                         val notes = listOf(
-                            "Arama ve 112 her zaman açık" to "Gelen çağrılar, telefon çevirici ve acil arama asla engellenmez.",
-                            "Katı koruma" to "Süre dolduğunda limit artırma, durmaya zorlama ve silme engellenir.",
-                            "Yerel çalışma" to "Kullanım verilerin yalnızca cihazında saklanır."
+                            "Odak modu & Pomodoro" to "2–3 saat boyunca veya 50/10 döngüleriyle sadece zorunlular açık kalır.",
+                            "Ekran süresi azaltma" to "Günlük bütçen içinde tüm uygulamalar serbest; süre bitince otomatik kilitlenir.",
+                            "Açılış freni" to "Seçtiğin uygulamalara girmeden önce birkaç saniye duraksatır; dürtüsel açılışları azaltır."
                         )
                         notes.forEach { (title, sub) ->
                             Column(
@@ -214,19 +213,19 @@ fun OnboardingScreen(
 
                         OnboardingPermCard(
                             title = "1. Kullanım erişimi",
-                            subtitle = "Günlük toplam ekran süresini hesaplar",
+                            subtitle = "Günlük ekran süresini ve açma sayacını ölçer",
                             granted = perms.usageAccess
                         ) { PermissionHelper.openUsageAccessSettings(context) }
 
                         OnboardingPermCard(
                             title = "2. Üstte gösterme",
-                            subtitle = "Süre dolunca kilit ekranını anında açar",
+                            subtitle = "Kilit ve açılış freni ekranlarını gösterir",
                             granted = perms.overlayAllowed
                         ) { PermissionHelper.openOverlaySettings(context) }
 
                         OnboardingPermCard(
                             title = "3. Pil ayarı (önerilir)",
-                            subtitle = "Sistemin servisi arka planda kapatmasını önler",
+                            subtitle = "Sistemin arka plan servisini kapatmasını önler",
                             granted = perms.batteryExempt
                         ) { PermissionHelper.openBatterySettings(context) }
                     }

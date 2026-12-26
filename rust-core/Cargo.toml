@@ -1,8 +1,8 @@
 [package]
 name = "chester-detox-core"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
-description = "Ultra-low-overhead pure Rust decision, anti-bypass, and screen-time engine for Chester Detox Android"
+description = "Pure Rust decision, focus session, and gradual screen-time reduction engine for Chester Detox Android"
 
 [lib]
 name = "chester_detox_core"

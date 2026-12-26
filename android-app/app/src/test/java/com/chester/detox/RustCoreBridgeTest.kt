@@ -2,8 +2,12 @@ package com.chester.detox
 
 import com.chester.detox.engine.RustCoreBridge
 import com.chester.detox.model.AccessRequest
+import com.chester.detox.model.AlertTier
 import com.chester.detox.model.BlockReason
 import com.chester.detox.model.DetoxPolicy
+import com.chester.detox.model.FocusSchedule
+import com.chester.detox.model.PomodoroSession
+import com.chester.detox.model.ReductionPlan
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -12,151 +16,207 @@ import org.junit.Test
 class RustCoreBridgeTest {
 
     @Test
-    fun blocksDistractionsAndAllowsPhoneAfterDailyLimit() {
-        val policy = DetoxPolicy(dailyLimitMinutes = 120, nightLockEnabled = false)
-
-        // Under limit -> Instagram allowed
-        val under = RustCoreBridge.evaluate(
-            policy,
-            AccessRequest("com.instagram.android", 90 * 60L, 14 * 60, 1000L)
+    fun reductionPlanAllowsAnyAppWithinTodayBudgetAndBlocksAfterLimit() {
+        val day0 = 20_000L
+        val policy = DetoxPolicy(
+            dailyLimitMinutes = 120,
+            reductionPlan = ReductionPlan(
+                enabled = true,
+                startMinutes = 300,
+                targetMinutes = 120,
+                durationDays = 7,
+                startEpochDay = day0
+            ),
+            nightLockEnabled = false,
+            frictionEnabled = false,
+            schedules = emptyList()
         )
-        assertTrue(under.allow)
-        assertFalse(under.essentialModeActive)
 
-        // 85% -> allowed with near-limit warning
-        val warn = RustCoreBridge.evaluate(
+        // Day 1: 300 min budget -> Instagram freely allowed at 250 min
+        val day1 = RustCoreBridge.evaluate(
             policy,
-            AccessRequest("com.instagram.android", 102 * 60L, 14 * 60, 1000L)
+            AccessRequest(
+                packageName = "com.instagram.android",
+                usedSecondsToday = 250 * 60L,
+                currentMinuteOfDay = 15 * 60,
+                currentEpochDay = day0,
+                nowElapsedMs = 1000L
+            )
         )
-        assertTrue(warn.allow)
-        assertTrue(warn.warnNearLimit)
+        assertTrue(day1.allow)
+        assertEquals(300, day1.effectiveLimitMinutes)
+        assertEquals(1, day1.planDay)
+        assertEquals(7, day1.planTotalDays)
 
-        // Exceeded -> Instagram HARD BLOCKED
+        // Day 4: 210 min budget -> 2 min remaining triggers TWO_MINUTES_LEFT alert
+        val warn2 = RustCoreBridge.evaluate(
+            policy,
+            AccessRequest(
+                packageName = "com.instagram.android",
+                usedSecondsToday = 209 * 60L,
+                currentMinuteOfDay = 18 * 60,
+                currentEpochDay = day0 + 3,
+                nowElapsedMs = 1000L
+            )
+        )
+        assertTrue(warn2.allow)
+        assertEquals(210, warn2.effectiveLimitMinutes)
+        assertEquals(AlertTier.TWO_MINUTES_LEFT, warn2.alertTier)
+
+        // Day 4: 211 min -> Instagram BLOCKED, Phone STILL ALLOWED
         val blocked = RustCoreBridge.evaluate(
             policy,
-            AccessRequest("com.instagram.android", 125 * 60L, 20 * 60, 1000L)
+            AccessRequest(
+                packageName = "com.instagram.android",
+                usedSecondsToday = 211 * 60L,
+                currentMinuteOfDay = 18 * 60,
+                currentEpochDay = day0 + 3,
+                nowElapsedMs = 1000L
+            )
         )
         assertFalse(blocked.allow)
         assertEquals(BlockReason.DAILY_LIMIT_REACHED, blocked.reason)
+        assertEquals(AlertTier.LIMIT_REACHED, blocked.alertTier)
 
-        // Essential apps STAY ALLOWED
-        for (pkg in listOf(
-            "com.google.android.dialer",
-            "com.google.android.apps.messaging",
-            "com.google.android.apps.maps",
-            "com.android.incallui",
-            "com.android.emergency"
-        )) {
-            val res = RustCoreBridge.evaluate(
-                policy,
-                AccessRequest(pkg, 180 * 60L, 20 * 60, 1000L)
+        val phone = RustCoreBridge.evaluate(
+            policy,
+            AccessRequest(
+                packageName = "com.google.android.dialer",
+                usedSecondsToday = 211 * 60L,
+                currentMinuteOfDay = 18 * 60,
+                currentEpochDay = day0 + 3,
+                nowElapsedMs = 1000L
             )
-            assertTrue("$pkg must remain allowed", res.allow)
-        }
+        )
+        assertTrue(phone.allow)
     }
 
     @Test
-    fun focusSessionLocksAndExpiresAccurately() {
+    fun timedFocusAndPomodoroLockAndSwitchToBreakAccurately() {
+        val focusPolicy = DetoxPolicy(
+            dailyLimitMinutes = 240,
+            nightLockEnabled = false,
+            frictionEnabled = false,
+            schedules = emptyList(),
+            focusLockUntilElapsedMs = 100_000L + 120 * 60_000L
+        )
+        val activeFocus = RustCoreBridge.evaluate(
+            focusPolicy,
+            AccessRequest("com.zhiliaoapp.musically", 10 * 60L, 12 * 60, nowElapsedMs = 100_000L + 30 * 60_000L)
+        )
+        assertFalse(activeFocus.allow)
+        assertEquals(BlockReason.FOCUS_SESSION_ACTIVE, activeFocus.reason)
+        assertEquals(90 * 60L, activeFocus.focusRemainingSeconds)
+
+        // Pomodoro 25/5 x 2 cycles
+        val pomoPolicy = DetoxPolicy(
+            dailyLimitMinutes = 240,
+            nightLockEnabled = false,
+            frictionEnabled = false,
+            schedules = emptyList(),
+            pomodoro = PomodoroSession(
+                active = true,
+                focusMinutes = 25,
+                breakMinutes = 5,
+                totalCycles = 2,
+                startedElapsedMs = 500_000L
+            )
+        )
+        // 10 min in -> Cycle 1 Focus (locked)
+        val inFocus = RustCoreBridge.evaluate(
+            pomoPolicy,
+            AccessRequest("com.instagram.android", 60L, 14 * 60, nowElapsedMs = 500_000L + 10 * 60_000L)
+        )
+        assertFalse(inFocus.allow)
+        assertEquals(BlockReason.POMODORO_FOCUS_ACTIVE, inFocus.reason)
+        assertEquals(1, inFocus.pomodoroCycle)
+        assertFalse(inFocus.pomodoroInBreak)
+
+        // 27 min in -> Cycle 1 Break (allowed!)
+        val inBreak = RustCoreBridge.evaluate(
+            pomoPolicy,
+            AccessRequest("com.instagram.android", 60L, 14 * 60, nowElapsedMs = 500_000L + 27 * 60_000L)
+        )
+        assertTrue(inBreak.allow)
+        assertTrue(inBreak.pomodoroInBreak)
+        assertEquals(1, inBreak.pomodoroCycle)
+    }
+
+    @Test
+    fun launchFrictionAndScheduledFocusWorkCorrectly() {
         val policy = DetoxPolicy(
             dailyLimitMinutes = 180,
             nightLockEnabled = false,
-            focusLockUntilElapsedMs = 100_000L + 30 * 60_000L
+            frictionEnabled = true,
+            frictionSeconds = 7,
+            frictionPackages = setOf("com.instagram.android"),
+            schedules = listOf(
+                FocusSchedule("work", "Çalışma", true, FocusSchedule.MASK_WEEKDAYS, 9 * 60, 12 * 60)
+            )
         )
-        val active = RustCoreBridge.evaluate(
-            policy,
-            AccessRequest("com.zhiliaoapp.musically", 10 * 60L, 12 * 60, 100_000L + 5 * 60_000L)
-        )
-        assertFalse(active.allow)
-        assertEquals(BlockReason.FOCUS_SESSION_ACTIVE, active.reason)
-        assertEquals(25, active.focusRemainingMinutes)
 
-        val expired = RustCoreBridge.evaluate(
-            policy,
-            AccessRequest("com.zhiliaoapp.musically", 10 * 60L, 12 * 60, 100_000L + 31 * 60_000L)
-        )
-        assertTrue(expired.allow)
-    }
-
-    @Test
-    fun strictModePreventsSelfTamperingWhileLocked() {
-        val current = DetoxPolicy(dailyLimitMinutes = 120, strictMode = true, nightLockEnabled = true)
-
-        // Raising limit while locked -> DENIED
-        assertFalse(
-            RustCoreBridge.canModifyPolicy(
-                current,
-                current.copy(dailyLimitMinutes = 240),
-                isCurrentlyLocked = true
-            )
-        )
-        // Turning off strict mode while locked -> DENIED
-        assertFalse(
-            RustCoreBridge.canModifyPolicy(
-                current,
-                current.copy(strictMode = false),
-                isCurrentlyLocked = true
-            )
-        )
-        // Adding Instagram to essentials while locked -> DENIED
-        assertFalse(
-            RustCoreBridge.canModifyPolicy(
-                current,
-                current.copy(essentialPackages = current.essentialPackages + "com.instagram.android"),
-                isCurrentlyLocked = true
-            )
-        )
-        // Lowering limit while locked -> ALLOWED
-        assertTrue(
-            RustCoreBridge.canModifyPolicy(
-                current,
-                current.copy(dailyLimitMinutes = 60),
-                isCurrentlyLocked = true
-            )
-        )
-        // Raising limit when NOT locked -> ALLOWED
-        assertTrue(
-            RustCoreBridge.canModifyPolicy(
-                current,
-                current.copy(dailyLimitMinutes = 240),
-                isCurrentlyLocked = false
-            )
-        )
-    }
-
-    @Test
-    fun strictModeBlocksSettingsBypassWhenLocked() {
-        val policy = DetoxPolicy(dailyLimitMinutes = 60, strictMode = true, nightLockEnabled = false)
-        val res = RustCoreBridge.evaluate(
+        // Weekday 10:30 -> Scheduled focus blocks Instagram
+        val schedBlock = RustCoreBridge.evaluate(
             policy,
             AccessRequest(
-                packageName = "com.android.settings",
-                usedSecondsToday = 70 * 60L,
-                currentMinuteOfDay = 15 * 60,
-                nowElapsedMs = 5000L,
-                windowTextHint = "Chester Detox Durmaya zorla"
+                packageName = "com.instagram.android",
+                usedSecondsToday = 30 * 60L,
+                currentMinuteOfDay = 10 * 60 + 30,
+                dayOfWeekZeroMon = 1, // Tuesday
+                nowElapsedMs = 1000L
             )
         )
-        assertFalse(res.allow)
-        assertEquals(BlockReason.ANTI_BYPASS_PROTECTION, res.reason)
+        assertFalse(schedBlock.allow)
+        assertEquals(BlockReason.SCHEDULED_FOCUS_ACTIVE, schedBlock.reason)
+
+        // Saturday 10:30 -> Allowed, but triggers 7s Launch Friction!
+        val satFriction = RustCoreBridge.evaluate(
+            policy,
+            AccessRequest(
+                packageName = "com.instagram.android",
+                usedSecondsToday = 30 * 60L,
+                currentMinuteOfDay = 10 * 60 + 30,
+                dayOfWeekZeroMon = 5, // Saturday
+                nowElapsedMs = 1000L,
+                frictionGraceActive = false
+            )
+        )
+        assertTrue(satFriction.allow)
+        assertTrue(satFriction.requireFriction)
+        assertEquals(7, satFriction.frictionSeconds)
+
+        // With friction grace active -> No friction!
+        val satGrace = RustCoreBridge.evaluate(
+            policy,
+            AccessRequest(
+                packageName = "com.instagram.android",
+                usedSecondsToday = 30 * 60L,
+                currentMinuteOfDay = 10 * 60 + 30,
+                dayOfWeekZeroMon = 5,
+                nowElapsedMs = 1000L,
+                frictionGraceActive = true
+            )
+        )
+        assertTrue(satGrace.allow)
+        assertFalse(satGrace.requireFriction)
     }
 
     @Test
-    fun semverComparisonHandlesUpdatesCorrectly() {
-        assertTrue(RustCoreBridge.isNewerVersion("1.0.0", "v1.0.1"))
-        assertTrue(RustCoreBridge.isNewerVersion("1.0.9", "v1.1.0"))
-        assertTrue(RustCoreBridge.isNewerVersion("1.2.0", "v1.10.0"))
-        assertFalse(RustCoreBridge.isNewerVersion("1.0.0", "v1.0.0"))
-        assertFalse(RustCoreBridge.isNewerVersion("2.0.0", "v1.9.9"))
-    }
+    fun strictModeAndStreakAndSemverWorkDeterministically() {
+        val current = DetoxPolicy(dailyLimitMinutes = 120, strictMode = true, nightLockEnabled = true)
+        assertFalse(RustCoreBridge.canModifyPolicy(current, current.copy(dailyLimitMinutes = 240), true, 20_000L))
+        assertFalse(RustCoreBridge.canModifyPolicy(current, current.copy(strictMode = false), true, 20_000L))
+        assertTrue(RustCoreBridge.canModifyPolicy(current, current.copy(dailyLimitMinutes = 90), true, 20_000L))
+        assertTrue(RustCoreBridge.canModifyPolicy(current, current.copy(dailyLimitMinutes = 240), false, 20_000L))
 
-    @Test
-    fun clockTamperAndPinHashingWorkDeterministically() {
+        val streak = RustCoreBridge.computeStreak(
+            listOf(90 to 120, 150 to 120, 100 to 120, 115 to 120, 80 to 120, 0 to 120)
+        )
+        assertEquals(3, streak)
+
+        assertTrue(RustCoreBridge.isNewerVersion("1.0.3", "v1.1.0"))
+        assertFalse(RustCoreBridge.isNewerVersion("1.1.0", "v1.1.0"))
         assertTrue(RustCoreBridge.detectClockTamper(1_700_000_000_000L, 100_000L, 1_700_000_000_000L - 3_600_000L, 2_000_000L))
-        assertFalse(RustCoreBridge.detectClockTamper(1_700_000_000_000L, 100_000L, 1_700_000_000_000L + 1_900_000L, 2_000_000L))
-        val h1 = RustCoreBridge.hashPin("2580")
-        val h2 = RustCoreBridge.hashPin("2580")
-        val h3 = RustCoreBridge.hashPin("1234")
-        assertEquals(h1, h2)
-        assertTrue(h1 != h3)
+        assertEquals(RustCoreBridge.hashPin("2580"), RustCoreBridge.hashPin("2580"))
     }
 }

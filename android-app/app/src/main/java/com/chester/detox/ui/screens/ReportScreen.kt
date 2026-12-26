@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -36,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -44,6 +47,7 @@ import androidx.compose.ui.unit.sp
 import com.chester.detox.BuildConfig
 import com.chester.detox.engine.AppUpdater
 import com.chester.detox.engine.UpdateCheckResult
+import com.chester.detox.model.CalendarDayRecord
 import com.chester.detox.model.DailyHistoryPoint
 import com.chester.detox.model.formatMinutesTr
 import com.chester.detox.ui.theme.DetoxColors
@@ -52,6 +56,9 @@ import kotlinx.coroutines.launch
 @Composable
 fun ReportScreen(
     history: List<DailyHistoryPoint>,
+    calendar30: List<CalendarDayRecord>,
+    streakDays: Int,
+    todayPickups: Int,
     savedMinutesWeek: Int,
     limitMinutes: Int,
     updateRepo: String,
@@ -64,8 +71,8 @@ fun ReportScreen(
 
     var checking by remember { mutableStateOf(false) }
     var showRepoDialog by remember { mutableStateOf(false) }
+    var selectedCalDay by remember { mutableStateOf<CalendarDayRecord?>(null) }
 
-    val underLimitDays = history.count { it.usedMinutes in 1..it.limitMinutes }
     val maxBar = (history.maxOfOrNull { it.usedMinutes } ?: limitMinutes).coerceAtLeast(limitMinutes + 15).coerceAtLeast(60)
     val limitLineRatio = (limitMinutes.toFloat() / maxBar.toFloat()).coerceIn(0.15f, 0.92f)
 
@@ -86,47 +93,29 @@ fun ReportScreen(
 
         Spacer(Modifier.height(16.dp))
 
+        // 3-Column Summary Metrics: Streak, Saved, Pickups
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(DetoxColors.Surface)
-                    .border(1.dp, DetoxColors.Hairline, RoundedCornerShape(16.dp))
-                    .padding(16.dp)
-            ) {
-                Text("Kazanılan süre", color = DetoxColors.InkMuted, fontSize = 12.sp)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = if (savedMinutesWeek > 0) formatMinutesTr(savedMinutesWeek) else "—",
-                    color = DetoxColors.Ink,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text("Son 7 gün", color = DetoxColors.InkMuted, fontSize = 11.5.sp)
-            }
-
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(DetoxColors.Surface)
-                    .border(1.dp, DetoxColors.Hairline, RoundedCornerShape(16.dp))
-                    .padding(16.dp)
-            ) {
-                Text("Limitte kalınan", color = DetoxColors.InkMuted, fontSize = 12.sp)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "$underLimitDays / 7 gün",
-                    color = DetoxColors.Ink,
-                    fontSize = 24.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text("Hedef ${formatMinutesTr(limitMinutes)}", color = DetoxColors.InkMuted, fontSize = 11.5.sp)
-            }
+            SummaryMetricCard(
+                label = "Seri",
+                value = "$streakDays gün",
+                sub = "Üst üste",
+                modifier = Modifier.weight(1f)
+            )
+            SummaryMetricCard(
+                label = "Kazanılan",
+                value = if (savedMinutesWeek > 0) formatMinutesTr(savedMinutesWeek) else "—",
+                sub = "Son 7 gün",
+                modifier = Modifier.weight(1f)
+            )
+            SummaryMetricCard(
+                label = "Açma",
+                value = "$todayPickups",
+                sub = "Bugün",
+                modifier = Modifier.weight(1f)
+            )
         }
 
         Spacer(Modifier.height(14.dp))
@@ -146,7 +135,7 @@ fun ReportScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("Son 7 gün", color = DetoxColors.Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                Text("${formatMinutesTr(limitMinutes)} limit", color = DetoxColors.InkMuted, fontSize = 11.5.sp)
+                Text("${formatMinutesTr(limitMinutes)} hedef", color = DetoxColors.InkMuted, fontSize = 11.5.sp)
             }
             Spacer(Modifier.height(16.dp))
 
@@ -204,6 +193,86 @@ fun ReportScreen(
                         }
                     }
                 }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        // 30-Day Goal Calendar Heatmap
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(DetoxColors.Surface)
+                .border(1.dp, DetoxColors.Hairline, RoundedCornerShape(16.dp))
+                .padding(18.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("30 günlük takvim", color = DetoxColors.Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    LegendDot("Limitte", DetoxColors.Ink)
+                    LegendDot("Aşıldı", DetoxColors.Signal)
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+
+            val rows = calendar30.chunked(6)
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                rows.forEach { weekRow ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        weekRow.forEach { day ->
+                            val bg = when {
+                                day.usedMinutes == 0 -> DetoxColors.SurfaceElevated
+                                day.usedMinutes <= day.limitMinutes -> DetoxColors.Ink
+                                else -> DetoxColors.Signal
+                            }
+                            val fg = when {
+                                day.usedMinutes == 0 -> DetoxColors.InkMuted
+                                day.usedMinutes <= day.limitMinutes -> DetoxColors.OnLight
+                                else -> DetoxColors.Ink
+                            }
+                            val borderColor = if (day.isToday) DetoxColors.Ink else DetoxColors.Hairline
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(bg)
+                                    .border(if (day.isToday) 1.5.dp else 0.5.dp, borderColor, RoundedCornerShape(8.dp))
+                                    .clickable { selectedCalDay = day },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "${day.dayOfMonth}",
+                                    color = fg,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (day.isToday || day.usedMinutes > 0) FontWeight.SemiBold else FontWeight.Normal
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            selectedCalDay?.let { day ->
+                Spacer(Modifier.height(12.dp))
+                val statusText = when {
+                    day.usedMinutes == 0 -> "Kayıt yok"
+                    day.usedMinutes <= day.limitMinutes -> "Hedef tuttu"
+                    else -> "Limit aşıldı"
+                }
+                Text(
+                    text = "${day.dateKey}  •  ${formatMinutesTr(day.usedMinutes)} / ${formatMinutesTr(day.limitMinutes)} ($statusText)",
+                    color = DetoxColors.InkSecondary,
+                    fontSize = 12.sp
+                )
             }
         }
 
@@ -347,6 +416,37 @@ fun ReportScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun SummaryMetricCard(
+    label: String,
+    value: String,
+    sub: String,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(DetoxColors.Surface)
+            .border(1.dp, DetoxColors.Hairline, RoundedCornerShape(14.dp))
+            .padding(14.dp)
+    ) {
+        Text(label, color = DetoxColors.InkMuted, fontSize = 11.5.sp)
+        Spacer(Modifier.height(5.dp))
+        Text(value, color = DetoxColors.Ink, fontSize = 19.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        Spacer(Modifier.height(2.dp))
+        Text(sub, color = DetoxColors.InkMuted, fontSize = 11.sp)
+    }
+}
+
+@Composable
+private fun LegendDot(label: String, color: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(color))
+        Spacer(Modifier.width(4.dp))
+        Text(label, color = DetoxColors.InkMuted, fontSize = 11.sp)
     }
 }
 

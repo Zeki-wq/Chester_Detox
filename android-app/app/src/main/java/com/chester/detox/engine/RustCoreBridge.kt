@@ -2,8 +2,12 @@ package com.chester.detox.engine
 
 import com.chester.detox.model.AccessDecision
 import com.chester.detox.model.AccessRequest
+import com.chester.detox.model.AlertTier
 import com.chester.detox.model.BlockReason
 import com.chester.detox.model.DetoxPolicy
+import com.chester.detox.model.FocusSchedule
+import com.chester.detox.model.PomodoroSession
+import com.chester.detox.model.currentLocalEpochDay
 import org.json.JSONObject
 
 /**
@@ -30,7 +34,8 @@ object RustCoreBridge {
     private external fun nativeCanModifyPolicy(
         currentJson: String,
         proposedJson: String,
-        isLocked: Boolean
+        isLocked: Boolean,
+        currentEpochDay: Long
     ): Boolean
 
     @JvmStatic
@@ -55,10 +60,17 @@ object RustCoreBridge {
                 AccessDecision(
                     allow = obj.optBoolean("allow", true),
                     essentialModeActive = obj.optBoolean("essential_mode_active", false),
-                    warnNearLimit = obj.optBoolean("warn_near_limit", false),
+                    requireFriction = obj.optBoolean("require_friction", false),
+                    frictionSeconds = obj.optInt("friction_seconds", 0),
+                    alertTier = AlertTier.fromRust(obj.optString("alert_tier", "NONE")),
                     remainingSeconds = obj.optLong("remaining_seconds", 0L),
+                    effectiveLimitMinutes = obj.optInt("effective_limit_minutes", policy.dailyLimitMinutes),
+                    planDay = obj.optInt("plan_day", 0),
+                    planTotalDays = obj.optInt("plan_total_days", 0),
                     minutesUntilUnlock = obj.optInt("minutes_until_unlock", 0),
-                    focusRemainingMinutes = obj.optInt("focus_remaining_minutes", 0),
+                    focusRemainingSeconds = obj.optLong("focus_remaining_seconds", 0L),
+                    pomodoroInBreak = obj.optBoolean("pomodoro_in_break", false),
+                    pomodoroCycle = obj.optInt("pomodoro_cycle", 0),
                     reason = BlockReason.fromRust(obj.optString("reason", "NONE"))
                 )
             } catch (_: Throwable) {
@@ -68,15 +80,25 @@ object RustCoreBridge {
         return evaluateFallback(policy, request)
     }
 
-    fun canModifyPolicy(current: DetoxPolicy, proposed: DetoxPolicy, isCurrentlyLocked: Boolean): Boolean {
+    fun canModifyPolicy(
+        current: DetoxPolicy,
+        proposed: DetoxPolicy,
+        isCurrentlyLocked: Boolean,
+        currentEpochDay: Long = currentLocalEpochDay()
+    ): Boolean {
         if (isNativeRustLoaded) {
             return try {
-                nativeCanModifyPolicy(current.toRustJson(), proposed.toRustJson(), isCurrentlyLocked)
+                nativeCanModifyPolicy(
+                    current.toRustJson(),
+                    proposed.toRustJson(),
+                    isCurrentlyLocked,
+                    currentEpochDay
+                )
             } catch (_: Throwable) {
-                canModifyPolicyFallback(current, proposed, isCurrentlyLocked)
+                canModifyPolicyFallback(current, proposed, isCurrentlyLocked, currentEpochDay)
             }
         }
-        return canModifyPolicyFallback(current, proposed, isCurrentlyLocked)
+        return canModifyPolicyFallback(current, proposed, isCurrentlyLocked, currentEpochDay)
     }
 
     fun isNewerVersion(current: String, latest: String): Boolean {
@@ -117,6 +139,47 @@ object RustCoreBridge {
         return detectClockTamperFallback(anchorWallMs, anchorElapsedMs, nowWallMs, nowElapsedMs)
     }
 
+    /** Exact 1:1 mirror of rust-core compute_effective_limit for live UI previews. */
+    fun computeEffectiveLimit(policy: DetoxPolicy, currentEpochDay: Long = currentLocalEpochDay()): Triple<Int, Int, Int> {
+        val plan = policy.reductionPlan
+        if (!plan.enabled) {
+            return Triple(policy.dailyLimitMinutes.coerceAtLeast(15), 0, 0)
+        }
+        val totalDays = plan.durationDays.coerceAtLeast(1)
+        val target = plan.targetMinutes.coerceAtLeast(15)
+        val start = plan.startMinutes.coerceAtLeast(target)
+
+        if (currentEpochDay <= 0L || plan.startEpochDay <= 0L) {
+            return Triple(start, 1, totalDays)
+        }
+        val elapsedDays = (currentEpochDay - plan.startEpochDay).coerceAtLeast(0L).toInt()
+        if (elapsedDays >= totalDays || totalDays <= 1) {
+            return Triple(target, totalDays, totalDays)
+        }
+        val span = (start - target).coerceAtLeast(0)
+        val denom = (totalDays - 1).coerceAtLeast(1)
+        val drop = (span * elapsedDays) / denom
+        val todayLimit = (start - drop).coerceAtLeast(target)
+        val dayNum = (elapsedDays + 1).coerceAtMost(totalDays)
+        return Triple(todayLimit, dayNum, totalDays)
+    }
+
+    /** Exact 1:1 mirror of rust-core compute_streak (oldest -> newest pairs of (usedMins, limitMins)). */
+    fun computeStreak(historyOldestToNewest: List<Pair<Int, Int>>): Int {
+        var streak = 0
+        for ((used, limit) in historyOldestToNewest.asReversed()) {
+            if (used == 0) {
+                if (streak == 0) continue else break
+            }
+            if (used <= limit) {
+                streak++
+            } else {
+                break
+            }
+        }
+        return streak
+    }
+
     // --- 1:1 mirror of rust-core/src/lib.rs ---
 
     private val ALWAYS_SAFE = setOf(
@@ -136,96 +199,233 @@ object RustCoreBridge {
         "com.touchtype.swiftkey"
     )
 
-    private val SETTINGS_PKGS = setOf(
-        "com.android.settings",
-        "com.android.packageinstaller",
-        "com.google.android.packageinstaller",
-        "com.samsung.android.packageinstaller",
-        "com.miui.securitycenter",
-        "com.coloros.safecenter"
-    )
+    private sealed class PomoPhase {
+        data object Inactive : PomoPhase()
+        data class Focus(val remainingSecs: Long, val cycle: Int) : PomoPhase()
+        data class Break(val remainingSecs: Long, val cycle: Int) : PomoPhase()
+    }
 
-    private val BYPASS_KEYWORDS = listOf(
-        "chester detox",
-        "chester.detox",
-        "durmaya zorla",
-        "zorla durdur",
-        "force stop",
-        "kaldır",
-        "uninstall",
-        "erişilebilirlik",
-        "accessibility",
-        "cihaz yöneticisi",
-        "device admin",
-        "kullanım erişimi",
-        "usage access"
-    )
+    private fun evaluatePomodoro(pomo: PomodoroSession, nowElapsedMs: Long): PomoPhase {
+        if (!pomo.active || pomo.startedElapsedMs <= 0L || nowElapsedMs < pomo.startedElapsedMs) {
+            return PomoPhase.Inactive
+        }
+        val focusSecs = pomo.focusMinutes.coerceAtLeast(1).toLong() * 60L
+        val breakSecs = pomo.breakMinutes.coerceAtLeast(1).toLong() * 60L
+        val cycleSecs = focusSecs + breakSecs
+        val totalCycles = pomo.totalCycles.coerceAtLeast(1).toLong()
+
+        val elapsedSecs = (nowElapsedMs - pomo.startedElapsedMs) / 1000L
+        val cycleIdx = elapsedSecs / cycleSecs
+        if (cycleIdx >= totalCycles) return PomoPhase.Inactive
+        val offset = elapsedSecs % cycleSecs
+        val cycleNum = (cycleIdx + 1L).toInt()
+        return if (offset < focusSecs) {
+            PomoPhase.Focus(focusSecs - offset, cycleNum)
+        } else {
+            PomoPhase.Break(cycleSecs - offset, cycleNum)
+        }
+    }
+
+    private fun activeScheduleRemainingMinutes(
+        schedules: List<FocusSchedule>,
+        dayOfWeekZeroMon: Int,
+        nowMin: Int
+    ): Int? {
+        val dayBit = 1 shl (dayOfWeekZeroMon.mod(7))
+        for (sched in schedules) {
+            if (!sched.enabled) continue
+            if ((sched.daysMask and dayBit) == 0) continue
+            if (isInTimeWindow(nowMin, sched.startMinute, sched.endMinute)) {
+                return minutesUntil(nowMin, sched.endMinute)
+            }
+        }
+        return null
+    }
 
     private fun evaluateFallback(policy: DetoxPolicy, req: AccessRequest): AccessDecision {
-        val limitSecs = policy.dailyLimitMinutes.coerceAtLeast(1).toLong() * 60L
+        val (effectiveLimitMinutes, planDay, planTotalDays) =
+            computeEffectiveLimit(policy, req.currentEpochDay)
+
+        val limitSecs = effectiveLimitMinutes.coerceAtLeast(1).toLong() * 60L
         val remaining = (limitSecs - req.usedSecondsToday).coerceAtLeast(0L)
         val dailyExceeded = req.usedSecondsToday >= limitSecs
-        val focusActive = policy.focusLockUntilElapsedMs > 0L && req.nowElapsedMs < policy.focusLockUntilElapsedMs
-        val focusRemMins = if (focusActive) {
-            (((policy.focusLockUntilElapsedMs - req.nowElapsedMs) + 59_999L) / 60_000L).coerceAtLeast(1L).toInt()
-        } else 0
 
-        val nightActive = policy.nightLockEnabled && isInNightWindow(
+        val alertTier = when {
+            dailyExceeded -> AlertTier.LIMIT_REACHED
+            remaining <= 120L -> AlertTier.TWO_MINUTES_LEFT
+            remaining <= 600L -> AlertTier.TEN_MINUTES_LEFT
+            else -> AlertTier.NONE
+        }
+
+        val focusRemDirect = if (policy.focusLockUntilElapsedMs > 0L && req.nowElapsedMs < policy.focusLockUntilElapsedMs) {
+            ((policy.focusLockUntilElapsedMs - req.nowElapsedMs) / 1000L).coerceAtLeast(1L)
+        } else 0L
+        val focusActive = focusRemDirect > 0L
+
+        val pomoPhase = evaluatePomodoro(policy.pomodoro, req.nowElapsedMs)
+        val pomoFocusActive: Boolean
+        val pomoInBreak: Boolean
+        val pomoCycle: Int
+        val pomoRemSecs: Long
+        when (pomoPhase) {
+            is PomoPhase.Focus -> {
+                pomoFocusActive = true
+                pomoInBreak = false
+                pomoCycle = pomoPhase.cycle
+                pomoRemSecs = pomoPhase.remainingSecs
+            }
+            is PomoPhase.Break -> {
+                pomoFocusActive = false
+                pomoInBreak = true
+                pomoCycle = pomoPhase.cycle
+                pomoRemSecs = pomoPhase.remainingSecs
+            }
+            PomoPhase.Inactive -> {
+                pomoFocusActive = false
+                pomoInBreak = false
+                pomoCycle = 0
+                pomoRemSecs = 0L
+            }
+        }
+
+        val focusRemainingSeconds = if (focusActive) focusRemDirect else pomoRemSecs
+        val schedRemainingMins = activeScheduleRemainingMinutes(
+            policy.schedules,
+            req.dayOfWeekZeroMon,
+            req.currentMinuteOfDay
+        )
+        val scheduleActive = schedRemainingMins != null
+
+        val nightActive = policy.nightLockEnabled && isInTimeWindow(
             req.currentMinuteOfDay,
             policy.nightStartMinute,
             policy.nightEndMinute
         )
-        val essentialActive =
-            dailyExceeded || focusActive || nightActive || policy.manualEssentialLock || req.clockTampered
+
+        val essentialActive = dailyExceeded ||
+            focusActive ||
+            pomoFocusActive ||
+            scheduleActive ||
+            nightActive ||
+            policy.manualEssentialLock ||
+            req.clockTampered
 
         val minsUntilUnlock = when {
-            focusActive && !dailyExceeded && !nightActive -> focusRemMins
+            focusActive && !dailyExceeded -> ((focusRemDirect + 59L) / 60L).toInt()
+            pomoFocusActive && !dailyExceeded -> ((pomoRemSecs + 59L) / 60L).toInt()
+            schedRemainingMins != null && !dailyExceeded -> schedRemainingMins
             nightActive && !dailyExceeded -> minutesUntil(req.currentMinuteOfDay, policy.nightEndMinute)
             else -> (1440 - req.currentMinuteOfDay).coerceAtLeast(0)
         }
 
-        val warnNear = !essentialActive && limitSecs > 0 && req.usedSecondsToday * 100 >= limitSecs * 80
         val pkg = req.packageName.trim().lowercase()
 
         if (pkg.isEmpty() || pkg in ALWAYS_SAFE || pkg.contains("incallui") || pkg.contains("emergency") || pkg.contains("inputmethod")) {
-            return AccessDecision(true, essentialActive, warnNear, remaining, minsUntilUnlock, focusRemMins, BlockReason.NONE)
+            return AccessDecision(
+                allow = true,
+                essentialModeActive = essentialActive,
+                requireFriction = false,
+                frictionSeconds = 0,
+                alertTier = alertTier,
+                remainingSeconds = remaining,
+                effectiveLimitMinutes = effectiveLimitMinutes,
+                planDay = planDay,
+                planTotalDays = planTotalDays,
+                minutesUntilUnlock = minsUntilUnlock,
+                focusRemainingSeconds = focusRemainingSeconds,
+                pomodoroInBreak = pomoInBreak,
+                pomodoroCycle = pomoCycle,
+                reason = BlockReason.NONE
+            )
         }
 
-        if (essentialActive && policy.strictMode && pkg in SETTINGS_PKGS) {
-            val hint = req.windowTextHint.lowercase()
-            if (hint.isEmpty() || BYPASS_KEYWORDS.any { hint.contains(it) }) {
-                return AccessDecision(false, true, false, remaining, minsUntilUnlock, focusRemMins, BlockReason.ANTI_BYPASS_PROTECTION)
-            }
-        }
-
-        if (!essentialActive) {
-            return AccessDecision(true, false, warnNear, remaining, 0, 0, BlockReason.NONE)
-        }
-
-        val allowed = policy.essentialPackages.any { it.equals(pkg, ignoreCase = true) } ||
+        val isEssential = policy.essentialPackages.any { it.equals(pkg, ignoreCase = true) } ||
             policy.systemEssentialPackages.any { it.equals(pkg, ignoreCase = true) }
 
-        if (allowed) {
-            return AccessDecision(true, true, false, remaining, minsUntilUnlock, focusRemMins, BlockReason.NONE)
+        if (!essentialActive) {
+            val needsFriction = policy.frictionEnabled &&
+                !req.frictionGraceActive &&
+                !isEssential &&
+                policy.frictionPackages.any { it.equals(pkg, ignoreCase = true) }
+
+            return AccessDecision(
+                allow = true,
+                essentialModeActive = false,
+                requireFriction = needsFriction,
+                frictionSeconds = if (needsFriction) policy.frictionSeconds.coerceIn(3, 30) else 0,
+                alertTier = alertTier,
+                remainingSeconds = remaining,
+                effectiveLimitMinutes = effectiveLimitMinutes,
+                planDay = planDay,
+                planTotalDays = planTotalDays,
+                minutesUntilUnlock = 0,
+                focusRemainingSeconds = focusRemainingSeconds,
+                pomodoroInBreak = pomoInBreak,
+                pomodoroCycle = pomoCycle,
+                reason = BlockReason.NONE
+            )
+        }
+
+        if (isEssential) {
+            return AccessDecision(
+                allow = true,
+                essentialModeActive = true,
+                requireFriction = false,
+                frictionSeconds = 0,
+                alertTier = alertTier,
+                remainingSeconds = remaining,
+                effectiveLimitMinutes = effectiveLimitMinutes,
+                planDay = planDay,
+                planTotalDays = planTotalDays,
+                minutesUntilUnlock = minsUntilUnlock,
+                focusRemainingSeconds = focusRemainingSeconds,
+                pomodoroInBreak = pomoInBreak,
+                pomodoroCycle = pomoCycle,
+                reason = BlockReason.NONE
+            )
         }
 
         val reason = when {
             req.clockTampered -> BlockReason.CLOCK_TAMPER_LOCK
             focusActive -> BlockReason.FOCUS_SESSION_ACTIVE
+            pomoFocusActive -> BlockReason.POMODORO_FOCUS_ACTIVE
             dailyExceeded -> BlockReason.DAILY_LIMIT_REACHED
+            scheduleActive -> BlockReason.SCHEDULED_FOCUS_ACTIVE
             policy.manualEssentialLock -> BlockReason.MANUAL_ESSENTIAL_MODE
             else -> BlockReason.NIGHT_LOCK_ACTIVE
         }
-        return AccessDecision(false, true, false, 0L, minsUntilUnlock, focusRemMins, reason)
+        return AccessDecision(
+            allow = false,
+            essentialModeActive = true,
+            requireFriction = false,
+            frictionSeconds = 0,
+            alertTier = alertTier,
+            remainingSeconds = 0L,
+            effectiveLimitMinutes = effectiveLimitMinutes,
+            planDay = planDay,
+            planTotalDays = planTotalDays,
+            minutesUntilUnlock = minsUntilUnlock,
+            focusRemainingSeconds = focusRemainingSeconds,
+            pomodoroInBreak = pomoInBreak,
+            pomodoroCycle = pomoCycle,
+            reason = reason
+        )
     }
 
     private fun canModifyPolicyFallback(
         current: DetoxPolicy,
         proposed: DetoxPolicy,
-        isLocked: Boolean
+        isLocked: Boolean,
+        currentEpochDay: Long
     ): Boolean {
         if (!isLocked || !current.strictMode) return true
+        val (curEff, _, _) = computeEffectiveLimit(current, currentEpochDay)
+        val (propEff, _, _) = computeEffectiveLimit(proposed, currentEpochDay)
+        if (propEff > curEff) return false
         if (proposed.dailyLimitMinutes > current.dailyLimitMinutes) return false
+        if (current.reductionPlan.enabled && proposed.reductionPlan.enabled) {
+            if (proposed.reductionPlan.targetMinutes > current.reductionPlan.targetMinutes) return false
+        }
         if (!proposed.strictMode) return false
         if (current.nightLockEnabled && !proposed.nightLockEnabled) return false
         if (proposed.essentialPackages.size > current.essentialPackages.size) return false
@@ -254,7 +454,7 @@ object RustCoreBridge {
         }
     }
 
-    private fun isInNightWindow(now: Int, start: Int, end: Int): Boolean {
+    private fun isInTimeWindow(now: Int, start: Int, end: Int): Boolean {
         if (start == end) return false
         return if (start < end) now in start until end else (now >= start || now < end)
     }

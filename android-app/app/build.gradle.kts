@@ -11,8 +11,8 @@ android {
         applicationId = "com.chester.detox"
         minSdk = 26
         targetSdk = 35
-        versionCode = 103
-        versionName = "1.0.3"
+        versionCode = 110
+        versionName = "1.1.0"
 
         buildConfigField("String", "UPDATE_REPO", "\"Zeki-wq/Chester_Detox\"")
     }

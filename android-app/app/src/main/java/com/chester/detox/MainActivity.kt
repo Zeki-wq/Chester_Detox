@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DateRange
@@ -62,14 +63,17 @@ import com.chester.detox.engine.UpdateCheckResult
 import com.chester.detox.engine.UsageTracker
 import com.chester.detox.model.AccessRequest
 import com.chester.detox.model.UsageSummary
+import com.chester.detox.model.currentDayOfWeekZeroMon
+import com.chester.detox.model.currentLocalEpochDay
 import com.chester.detox.service.DetoxMonitorService
 import com.chester.detox.ui.screens.DashboardScreen
-import com.chester.detox.ui.screens.EssentialModeScreen
+import com.chester.detox.ui.screens.FocusScreen
 import com.chester.detox.ui.screens.OnboardingScreen
 import com.chester.detox.ui.screens.ReportScreen
 import com.chester.detox.ui.screens.RulesScreen
 import com.chester.detox.ui.theme.ChesterDetoxTheme
 import com.chester.detox.ui.theme.DetoxColors
+import com.chester.detox.widget.DetoxWidgetProvider
 import kotlinx.coroutines.delay
 import java.util.Calendar
 
@@ -128,8 +132,9 @@ private fun ChesterDetoxApp(resumeTick: Int, externalTab: Int) {
     val systemEssentials = remember { UsageTracker.discoverSystemEssentials(context) }
 
     var onboarded by remember { mutableStateOf(store.isOnboardingCompleted()) }
-    var selectedTab by remember { mutableIntStateOf(externalTab) }
+    var selectedTab by remember { mutableIntStateOf(externalTab.coerceIn(0, 3)) }
     var policy by remember { mutableStateOf(store.loadPolicy(systemEssentials)) }
+    var goalNote by remember { mutableStateOf(store.getPersonalGoalNote()) }
     var perms by remember { mutableStateOf(PermissionHelper.checkAll(context)) }
     var usage by remember { mutableStateOf(UsageSummary(0L, emptyList())) }
     var refreshCounter by remember { mutableIntStateOf(0) }
@@ -138,18 +143,21 @@ private fun ChesterDetoxApp(resumeTick: Int, externalTab: Int) {
     var showDisableManualDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(externalTab) {
-        selectedTab = externalTab
+        selectedTab = externalTab.coerceIn(0, 3)
     }
 
     fun reloadAll() {
         perms = PermissionHelper.checkAll(context)
         policy = store.loadPolicy(systemEssentials)
+        goalNote = store.getPersonalGoalNote()
         if (perms.usageAccess) {
             DetoxMonitorService.ensureStarted(context)
             val u = UsageTracker.queryTodayUsage(context)
             usage = u
-            store.recordTodayUsageMinutes((u.totalUsedSeconds / 60L).toInt())
+            val (effLimit, _, _) = RustCoreBridge.computeEffectiveLimit(policy, currentLocalEpochDay())
+            store.recordTodayUsageMinutes((u.totalUsedSeconds / 60L).toInt(), effLimit)
         }
+        DetoxWidgetProvider.refreshAll(context)
     }
 
     LaunchedEffect(resumeTick, refreshCounter) {
@@ -206,10 +214,13 @@ private fun ChesterDetoxApp(resumeTick: Int, externalTab: Int) {
             packageName = "com.instagram.android",
             usedSecondsToday = usage.totalUsedSeconds,
             currentMinuteOfDay = minuteOfDay,
+            dayOfWeekZeroMon = currentDayOfWeekZeroMon(),
+            currentEpochDay = currentLocalEpochDay(),
             nowElapsedMs = SystemClock.elapsedRealtime(),
             clockTampered = store.updateClockAnchorAndCheckTamper()
         )
     )
+    val streakDays = store.computeStreak(decision.effectiveLimitMinutes)
 
     Scaffold(
         modifier = Modifier
@@ -238,6 +249,8 @@ private fun ChesterDetoxApp(resumeTick: Int, externalTab: Int) {
                     policy = policy,
                     usage = usage,
                     decision = decision,
+                    streakDays = streakDays,
+                    personalGoalNote = goalNote,
                     perms = perms,
                     updateResult = updateResult,
                     onToggleManualEssential = {
@@ -247,37 +260,73 @@ private fun ChesterDetoxApp(resumeTick: Int, externalTab: Int) {
                             val updated = policy.copy(manualEssentialLock = !policy.manualEssentialLock)
                             policy = updated
                             store.savePolicy(updated)
+                            DetoxWidgetProvider.refreshAll(context)
                             if (updated.manualEssentialLock) {
-                                selectedTab = 2
+                                selectedTab = 1
                             }
                         }
                     },
                     onStartFocusSession = { mins ->
                         policy = store.startFocusSession(mins)
-                        selectedTab = 2
+                        DetoxMonitorService.ensureStarted(context)
+                        DetoxWidgetProvider.refreshAll(context)
+                        selectedTab = 1
                     },
-                    onOpenPermissions = { selectedTab = 1 },
+                    onOpenFocusTab = { selectedTab = 1 },
+                    onOpenPlanTab = { selectedTab = 2 },
                     onOpenUpdateTab = { selectedTab = 3 },
                     onRefresh = { refreshCounter++ }
                 )
-                1 -> RulesScreen(
+
+                1 -> FocusScreen(
+                    policy = policy,
+                    usedSecondsToday = usage.totalUsedSeconds,
+                    initialDecision = decision,
+                    personalGoalNote = goalNote,
+                    onStartTimedFocus = { mins ->
+                        policy = store.startFocusSession(mins)
+                        DetoxMonitorService.ensureStarted(context)
+                        DetoxWidgetProvider.refreshAll(context)
+                    },
+                    onStartPomodoro = { focusMins, breakMins, cycles ->
+                        policy = store.startPomodoro(focusMins, breakMins, cycles)
+                        DetoxMonitorService.ensureStarted(context)
+                        DetoxWidgetProvider.refreshAll(context)
+                    },
+                    onStopFocusOrPomodoro = {
+                        policy = store.stopFocusAndPomodoro()
+                        DetoxWidgetProvider.refreshAll(context)
+                    },
+                    onPolicyChange = { updated ->
+                        policy = updated
+                        store.savePolicy(updated)
+                        DetoxWidgetProvider.refreshAll(context)
+                    }
+                )
+
+                2 -> RulesScreen(
                     policy = policy,
                     isCurrentlyLocked = decision.essentialModeActive,
+                    personalGoalNote = goalNote,
                     perms = perms,
                     onPolicyChange = { updated ->
                         policy = updated
                         store.savePolicy(updated)
+                        DetoxWidgetProvider.refreshAll(context)
+                    },
+                    onGoalNoteChange = { note ->
+                        goalNote = note
+                        store.setPersonalGoalNote(note)
                     }
                 )
-                2 -> EssentialModeScreen(
-                    policy = policy,
-                    isLockActive = decision.essentialModeActive,
-                    minutesUntilUnlock = decision.minutesUntilUnlock
-                )
+
                 3 -> ReportScreen(
-                    history = store.loadWeeklyHistory(policy.dailyLimitMinutes),
-                    savedMinutesWeek = store.computeWeeklySavedMinutes(policy.dailyLimitMinutes),
-                    limitMinutes = policy.dailyLimitMinutes,
+                    history = store.loadWeeklyHistory(decision.effectiveLimitMinutes),
+                    calendar30 = store.load30DayCalendar(decision.effectiveLimitMinutes),
+                    streakDays = streakDays,
+                    todayPickups = usage.pickupCount,
+                    savedMinutesWeek = store.computeWeeklySavedMinutes(decision.effectiveLimitMinutes),
+                    limitMinutes = decision.effectiveLimitMinutes,
                     updateRepo = updateRepo,
                     updateResult = updateResult,
                     onUpdateResult = { updateResult = it },
@@ -343,6 +392,7 @@ private fun ChesterDetoxApp(resumeTick: Int, externalTab: Int) {
                                 val updated = policy.copy(manualEssentialLock = false)
                                 policy = updated
                                 store.savePolicy(updated)
+                                DetoxWidgetProvider.refreshAll(context)
                                 showDisableManualDialog = false
                             } else {
                                 pinError = true
@@ -351,6 +401,7 @@ private fun ChesterDetoxApp(resumeTick: Int, externalTab: Int) {
                             val updated = policy.copy(manualEssentialLock = false)
                             policy = updated
                             store.savePolicy(updated)
+                            DetoxWidgetProvider.refreshAll(context)
                             showDisableManualDialog = false
                         }
                     }
@@ -377,8 +428,8 @@ private fun BottomNavBar(
 ) {
     val items = listOf(
         NavItem("Özet", Icons.Rounded.Home),
-        NavItem("Limitler", Icons.Rounded.Settings),
-        NavItem("Zorunlular", Icons.Rounded.Lock),
+        NavItem("Odak", Icons.Rounded.Lock),
+        NavItem("Plan", Icons.Rounded.Settings),
         NavItem("Rapor", Icons.Rounded.DateRange)
     )
     Row(
@@ -412,7 +463,7 @@ private fun BottomNavBar(
                             modifier = Modifier
                                 .size(6.dp)
                                 .align(Alignment.TopEnd)
-                                .background(DetoxColors.Signal, shape = androidx.compose.foundation.shape.CircleShape)
+                                .background(DetoxColors.Signal, shape = CircleShape)
                         )
                     }
                 }

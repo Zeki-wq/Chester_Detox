@@ -28,8 +28,11 @@ import com.chester.detox.engine.PermissionHelper
 import com.chester.detox.engine.RustCoreBridge
 import com.chester.detox.engine.UsageTracker
 import com.chester.detox.model.AccessRequest
-import com.chester.detox.model.BlockReason
+import com.chester.detox.model.currentDayOfWeekZeroMon
+import com.chester.detox.model.currentLocalEpochDay
 import com.chester.detox.ui.BlockerActivity
+import com.chester.detox.ui.FrictionActivity
+import com.chester.detox.widget.DetoxWidgetProvider
 import java.util.Calendar
 
 /**
@@ -45,8 +48,11 @@ class DetoxMonitorService : Service() {
     private lateinit var store: DetoxStore
     private var systemEssentials: Set<String> = emptySet()
     private var cachedUsageSeconds: Long = 0L
+    private var cachedPerAppOpens: Map<String, Int> = emptyMap()
     private var lastUsageRefreshElapsed: Long = 0L
+    private var lastWidgetRefreshElapsed: Long = 0L
     private var lastBlockedElapsed: Long = 0L
+    private var lastFrictionElapsed: Long = 0L
     private var lastDetectedForeground: String = ""
     private var isScreenInteractive: Boolean = true
     private var isRunning: Boolean = false
@@ -125,17 +131,26 @@ class DetoxMonitorService : Service() {
         if (store.isTemporaryUnlockActive()) return
 
         val nowElapsed = SystemClock.elapsedRealtime()
+        val policy = store.loadPolicy(systemEssentials)
+        val epochDay = currentLocalEpochDay()
+
         if (nowElapsed - lastUsageRefreshElapsed > 12_000L || cachedUsageSeconds == 0L) {
             val summary = UsageTracker.queryTodayUsage(this)
             cachedUsageSeconds = summary.totalUsedSeconds
+            cachedPerAppOpens = summary.perAppOpens
             lastUsageRefreshElapsed = nowElapsed
-            store.recordTodayUsageMinutes((cachedUsageSeconds / 60L).toInt())
+            val (effLimit, _, _) = RustCoreBridge.computeEffectiveLimit(policy, epochDay)
+            store.recordTodayUsageMinutes((cachedUsageSeconds / 60L).toInt(), effLimit)
+
+            if (nowElapsed - lastWidgetRefreshElapsed > 60_000L) {
+                lastWidgetRefreshElapsed = nowElapsed
+                DetoxWidgetProvider.refreshAll(this)
+            }
         }
 
         val fgPkg = detectForegroundPackage()
         if (fgPkg.isEmpty() || fgPkg == packageName) return
 
-        val policy = store.loadPolicy(systemEssentials)
         val clockTampered = store.updateClockAnchorAndCheckTamper()
         val cal = Calendar.getInstance()
         val minuteOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
@@ -146,24 +161,18 @@ class DetoxMonitorService : Service() {
                 packageName = fgPkg,
                 usedSecondsToday = cachedUsageSeconds,
                 currentMinuteOfDay = minuteOfDay,
+                dayOfWeekZeroMon = currentDayOfWeekZeroMon(),
+                currentEpochDay = epochDay,
                 nowElapsedMs = nowElapsed,
-                windowTextHint = "",
+                frictionGraceActive = store.isFrictionGraceActive(fgPkg),
                 clockTampered = clockTampered
             )
         )
 
-        if (decision.warnNearLimit) {
-            DetoxNotifier.notifyNearLimitOnceToday(
-                this,
-                store,
-                (decision.remainingSeconds / 60L).toInt().coerceAtLeast(1)
-            )
-        }
+        // Smart alerts: 10 dk left, 2 dk left, Limit reached (each once/day)
+        DetoxNotifier.handleAlertTier(this, store, decision.alertTier)
 
         if (!decision.allow) {
-            if (decision.reason == BlockReason.DAILY_LIMIT_REACHED) {
-                DetoxNotifier.notifyLockedOnceToday(this, store)
-            }
             if (nowElapsed - lastBlockedElapsed < 650L) return
             lastBlockedElapsed = nowElapsed
 
@@ -178,11 +187,37 @@ class DetoxMonitorService : Service() {
                 putExtra(BlockerActivity.EXTRA_APP_NAME, appName)
                 putExtra(BlockerActivity.EXTRA_REASON, decision.reason.name)
                 putExtra(BlockerActivity.EXTRA_USED_MINUTES, (cachedUsageSeconds / 60L).toInt())
-                putExtra(BlockerActivity.EXTRA_LIMIT_MINUTES, policy.dailyLimitMinutes)
+                putExtra(BlockerActivity.EXTRA_LIMIT_MINUTES, decision.effectiveLimitMinutes)
                 putExtra(BlockerActivity.EXTRA_UNLOCK_MINUTES, decision.minutesUntilUnlock)
+                putExtra(BlockerActivity.EXTRA_GOAL_NOTE, store.getPersonalGoalNote())
             }
             try {
                 startActivity(blockIntent)
+            } catch (_: Throwable) {}
+            return
+        }
+
+        // Mindful Launch Friction ("Açılış Freni") while under daily budget
+        if (decision.requireFriction && decision.frictionSeconds > 0) {
+            if (nowElapsed - lastFrictionElapsed < 1500L) return
+            lastFrictionElapsed = nowElapsed
+
+            val appName = UsageTracker.resolveAppLabel(packageManager, fgPkg)
+            val opens = (cachedPerAppOpens[fgPkg] ?: 1).coerceAtLeast(1)
+            val frictionIntent = Intent(this, FrictionActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                )
+                putExtra(FrictionActivity.EXTRA_PACKAGE, fgPkg)
+                putExtra(FrictionActivity.EXTRA_APP_NAME, appName)
+                putExtra(FrictionActivity.EXTRA_SECONDS, decision.frictionSeconds)
+                putExtra(FrictionActivity.EXTRA_OPEN_COUNT, opens)
+                putExtra(FrictionActivity.EXTRA_GOAL_NOTE, store.getPersonalGoalNote())
+            }
+            try {
+                startActivity(frictionIntent)
             } catch (_: Throwable) {}
         }
     }

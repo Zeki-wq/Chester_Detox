@@ -47,6 +47,13 @@
             android:showOnLockScreen="true"
             android:theme="@style/Theme.ChesterDetox" />
 
+        <activity
+            android:name=".ui.FrictionActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleInstance"
+            android:theme="@style/Theme.ChesterDetox" />
+
         <service
             android:name=".service.DetoxMonitorService"
             android:exported="false"
@@ -63,6 +70,18 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.TIME_SET" />
             </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".widget.DetoxWidgetProvider"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.chester.detox.ACTION_QUICK_FOCUS_2H" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/detox_widget_info" />
         </receiver>
     </application>
 </manifest>

@@ -41,12 +41,13 @@ object UsageTracker {
     }
 
     /**
-     * Computes accurate-to-the-second total screen time since local midnight (00:00:00)
-     * using UsageEvents (RESUMED -> PAUSED/STOPPED), excluding SystemUI, Home Launcher, and Chester Detox.
+     * Computes accurate-to-the-second total screen time, daily phone pickup count,
+     * and per-app launch counts since local midnight (00:00:00) using UsageEvents.
+     * Requires zero extra permissions beyond PACKAGE_USAGE_STATS.
      */
     fun queryTodayUsage(context: Context): UsageSummary {
         val usm = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
-            ?: return UsageSummary(0L, emptyList())
+            ?: return UsageSummary(0L, emptyList(), 0, emptyMap())
 
         val cal = Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, 0)
@@ -56,7 +57,7 @@ object UsageTracker {
         }
         val startMs = cal.timeInMillis
         val nowMs = System.currentTimeMillis()
-        if (nowMs <= startMs) return UsageSummary(0L, emptyList())
+        if (nowMs <= startMs) return UsageSummary(0L, emptyList(), 0, emptyMap())
 
         val ignored = buildSet {
             add(context.packageName)
@@ -70,21 +71,37 @@ object UsageTracker {
         }
 
         val perAppMs = mutableMapOf<String, Long>()
+        val perAppOpens = mutableMapOf<String, Int>()
         var currentPkg: String? = null
         var currentStartMs = 0L
+        var lastCountedPkg: String? = null
+        var keyguardHiddenCount = 0
+        var screenOnCount = 0
 
         try {
             val events = usm.queryEvents(startMs, nowMs)
             val ev = UsageEvents.Event()
             while (events.hasNextEvent()) {
                 events.getNextEvent(ev)
-                val pkg = ev.packageName ?: continue
                 when (ev.eventType) {
+                    UsageEvents.Event.KEYGUARD_HIDDEN -> {
+                        keyguardHiddenCount++
+                        lastCountedPkg = null
+                    }
+                    UsageEvents.Event.SCREEN_INTERACTIVE -> {
+                        screenOnCount++
+                        lastCountedPkg = null
+                    }
                     UsageEvents.Event.ACTIVITY_RESUMED -> {
+                        val pkg = ev.packageName ?: continue
                         val active = currentPkg
                         if (active != null && currentStartMs > 0L && ev.timeStamp > currentStartMs) {
                             val dur = (ev.timeStamp - currentStartMs).coerceAtMost(4 * 3_600_000L)
                             perAppMs[active] = (perAppMs[active] ?: 0L) + dur
+                        }
+                        if (pkg !in ignored && !pkg.contains("launcher", ignoreCase = true) && pkg != lastCountedPkg) {
+                            perAppOpens[pkg] = (perAppOpens[pkg] ?: 0) + 1
+                            lastCountedPkg = pkg
                         }
                         currentPkg = pkg
                         currentStartMs = ev.timeStamp
@@ -97,6 +114,11 @@ object UsageTracker {
                         if (active != null && currentStartMs > 0L && ev.timeStamp > currentStartMs) {
                             val dur = (ev.timeStamp - currentStartMs).coerceAtMost(4 * 3_600_000L)
                             perAppMs[active] = (perAppMs[active] ?: 0L) + dur
+                        }
+                        if (ev.eventType == UsageEvents.Event.SCREEN_NON_INTERACTIVE ||
+                            ev.eventType == UsageEvents.Event.KEYGUARD_SHOWN
+                        ) {
+                            lastCountedPkg = null
                         }
                         currentPkg = null
                         currentStartMs = 0L
@@ -117,15 +139,26 @@ object UsageTracker {
                 val secs = ms / 1000L
                 if (secs < 10L) return@mapNotNull null
                 val label = resolveAppLabel(pm, pkg)
-                AppUsageEntry(pkg, label, secs)
+                AppUsageEntry(
+                    packageName = pkg,
+                    appName = label,
+                    usedSeconds = secs,
+                    openCount = perAppOpens[pkg] ?: 1
+                )
             }
             .sortedByDescending { it.usedSeconds }
 
         val totalSeconds = entries.sumOf { it.usedSeconds }
-        return UsageSummary(totalSeconds, entries)
+        val pickups = if (keyguardHiddenCount > 0) keyguardHiddenCount else screenOnCount
+        return UsageSummary(
+            totalUsedSeconds = totalSeconds,
+            topApps = entries,
+            pickupCount = pickups,
+            perAppOpens = perAppOpens
+        )
     }
 
-    fun listLaunchableApps(context: Context, essentialSet: Set<String>): List<InstalledAppInfo> {
+    fun listLaunchableApps(context: Context, highlightedSet: Set<String>): List<InstalledAppInfo> {
         val pm = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val resolved = pm.queryIntentActivities(intent, 0)
@@ -139,7 +172,7 @@ object UsageTracker {
                 InstalledAppInfo(
                     packageName = pkg,
                     appName = label,
-                    isEssential = essentialSet.any { it.equals(pkg, ignoreCase = true) }
+                    isEssential = highlightedSet.any { it.equals(pkg, ignoreCase = true) }
                 )
             )
         }

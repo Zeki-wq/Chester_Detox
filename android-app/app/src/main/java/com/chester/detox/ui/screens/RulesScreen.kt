@@ -61,7 +61,8 @@ import com.chester.detox.engine.PermissionStatus
 import com.chester.detox.engine.RustCoreBridge
 import com.chester.detox.engine.UsageTracker
 import com.chester.detox.model.DetoxPolicy
-import com.chester.detox.model.formatClockMinute
+import com.chester.detox.model.currentLocalEpochDay
+import com.chester.detox.model.formatMinutesTr
 import com.chester.detox.ui.theme.DetoxColors
 import kotlin.math.roundToInt
 
@@ -70,20 +71,29 @@ import kotlin.math.roundToInt
 fun RulesScreen(
     policy: DetoxPolicy,
     isCurrentlyLocked: Boolean,
+    personalGoalNote: String,
     perms: PermissionStatus,
-    onPolicyChange: (DetoxPolicy) -> Unit
+    onPolicyChange: (DetoxPolicy) -> Unit,
+    onGoalNoteChange: (String) -> Unit
 ) {
     val context = LocalContext.current
-    var showAppPicker by remember { mutableStateOf(false) }
+    var showEssentialPicker by remember { mutableStateOf(false) }
+    var showFrictionPicker by remember { mutableStateOf(false) }
     var showPinDialog by remember { mutableStateOf(false) }
     var strictWarning by remember { mutableStateOf<String?>(null) }
+    var goalInput by remember(personalGoalNote) { mutableStateOf(personalGoalNote) }
+
+    val todayEpoch = remember { currentLocalEpochDay() }
+    val (effectiveTodayMins, planDay, planTotalDays) = remember(policy, todayEpoch) {
+        RustCoreBridge.computeEffectiveLimit(policy, todayEpoch)
+    }
 
     fun tryUpdatePolicy(proposed: DetoxPolicy) {
-        if (RustCoreBridge.canModifyPolicy(policy, proposed, isCurrentlyLocked)) {
+        if (RustCoreBridge.canModifyPolicy(policy, proposed, isCurrentlyLocked, todayEpoch)) {
             strictWarning = null
             onPolicyChange(proposed)
         } else {
-            strictWarning = "Süre dolmuşken limit artırılamaz, koruma kapatılamaz veya yeni uygulama eklenemez."
+            strictWarning = "Süre dolmuşken limit artırılamaz, koruma kapatılamaz veya yeni zorunlu uygulama eklenemez."
         }
     }
 
@@ -100,7 +110,7 @@ fun RulesScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Limit ve kurallar",
+                text = "Ekran süresi planı",
                 color = DetoxColors.Ink,
                 fontSize = 22.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -140,7 +150,7 @@ fun RulesScreen(
 
         Spacer(Modifier.height(16.dp))
 
-        // Daily limit card
+        // SCREEN TIME REDUCTION / DAILY BUDGET CARD
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -149,60 +159,253 @@ fun RulesScreen(
                 .border(1.dp, DetoxColors.Hairline, RoundedCornerShape(16.dp))
                 .padding(18.dp)
         ) {
-            Text("Günlük süre", color = DetoxColors.InkSecondary, fontSize = 13.sp)
-            Spacer(Modifier.height(4.dp))
-            val hours = policy.dailyLimitMinutes / 60
-            val mins = policy.dailyLimitMinutes % 60
-            Text(
-                text = if (hours > 0) "$hours saat ${mins.toString().padStart(2, '0')} dk" else "$mins dk",
-                color = DetoxColors.Ink,
-                fontSize = 27.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Spacer(Modifier.height(6.dp))
-            Slider(
-                value = policy.dailyLimitMinutes.toFloat(),
-                onValueChange = { raw ->
-                    val snapped = ((raw / 15f).roundToInt() * 15).coerceIn(15, 360)
-                    tryUpdatePolicy(policy.copy(dailyLimitMinutes = snapped))
-                },
-                valueRange = 15f..360f,
-                colors = SliderDefaults.colors(
-                    thumbColor = DetoxColors.Ink,
-                    activeTrackColor = DetoxColors.Ink,
-                    inactiveTrackColor = DetoxColors.Track
-                )
-            )
-            Spacer(Modifier.height(6.dp))
+            // Mode Switch: Fixed Limit vs Gradual Reduction Plan
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(DetoxColors.Bg)
+                    .border(1.dp, DetoxColors.Hairline, RoundedCornerShape(10.dp))
+                    .padding(3.dp)
             ) {
-                listOf(60 to "1 saat", 120 to "2 saat", 180 to "3 saat").forEach { (minutes, label) ->
-                    val active = policy.dailyLimitMinutes == minutes
+                listOf(false to "Sabit limit", true to "Kademeli azaltma").forEach { (isPlan, lbl) ->
+                    val active = policy.reductionPlan.enabled == isPlan
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (active) DetoxColors.Ink else DetoxColors.SurfaceElevated)
-                            .clickable { tryUpdatePolicy(policy.copy(dailyLimitMinutes = minutes)) },
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (active) DetoxColors.Ink else DetoxColors.Bg)
+                            .clickable {
+                                val nextPlan = if (isPlan) {
+                                    policy.reductionPlan.copy(
+                                        enabled = true,
+                                        startEpochDay = if (policy.reductionPlan.startEpochDay > 0L) policy.reductionPlan.startEpochDay else todayEpoch
+                                    )
+                                } else {
+                                    policy.reductionPlan.copy(enabled = false)
+                                }
+                                tryUpdatePolicy(policy.copy(reductionPlan = nextPlan))
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = label,
+                            text = lbl,
                             color = if (active) DetoxColors.OnLight else DetoxColors.InkSecondary,
-                            fontSize = 13.sp,
+                            fontSize = 12.5.sp,
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
                         )
                     }
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "Günlük süren dolana kadar istediğin her uygulamayı serbestçe kullanabilirsin.",
+                color = DetoxColors.InkMuted,
+                fontSize = 12.sp,
+                lineHeight = 17.sp
+            )
+
+            Spacer(Modifier.height(14.dp))
+
+            if (!policy.reductionPlan.enabled) {
+                Text("Günlük bütçe", color = DetoxColors.InkSecondary, fontSize = 12.5.sp)
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    text = formatMinutesTr(policy.dailyLimitMinutes),
+                    color = DetoxColors.Ink,
+                    fontSize = 28.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Spacer(Modifier.height(4.dp))
+                Slider(
+                    value = policy.dailyLimitMinutes.toFloat(),
+                    onValueChange = { raw ->
+                        val snapped = ((raw / 15f).roundToInt() * 15).coerceIn(15, 360)
+                        tryUpdatePolicy(policy.copy(dailyLimitMinutes = snapped))
+                    },
+                    valueRange = 15f..360f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = DetoxColors.Ink,
+                        activeTrackColor = DetoxColors.Ink,
+                        inactiveTrackColor = DetoxColors.Track
+                    )
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(60 to "1s", 120 to "2s", 180 to "3s", 240 to "4s").forEach { (minutes, label) ->
+                        val active = policy.dailyLimitMinutes == minutes
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) DetoxColors.Ink else DetoxColors.SurfaceElevated)
+                                .clickable { tryUpdatePolicy(policy.copy(dailyLimitMinutes = minutes)) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (active) DetoxColors.OnLight else DetoxColors.InkSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        }
+                    }
+                }
+            } else {
+                val rp = policy.reductionPlan
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("Bugünkü bütçen (Gün $planDay/$planTotalDays)", color = DetoxColors.InkSecondary, fontSize = 12.sp)
+                        Text(
+                            text = formatMinutesTr(effectiveTodayMins),
+                            color = DetoxColors.Ink,
+                            fontSize = 27.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(DetoxColors.SurfaceElevated)
+                            .clickable {
+                                tryUpdatePolicy(
+                                    policy.copy(reductionPlan = rp.copy(startEpochDay = todayEpoch))
+                                )
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("1. güne al", color = DetoxColors.InkSecondary, fontSize = 11.5.sp)
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+                Text("Başlangıç: ${formatMinutesTr(rp.startMinutes)}", color = DetoxColors.Ink, fontSize = 13.sp)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(180 to "3s", 240 to "4s", 300 to "5s", 360 to "6s", 480 to "8s").forEach { (mins, lbl) ->
+                        val active = rp.startMinutes == mins
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) DetoxColors.Ink else DetoxColors.SurfaceElevated)
+                                .clickable {
+                                    val newTarget = rp.targetMinutes.coerceAtMost(mins)
+                                    tryUpdatePolicy(
+                                        policy.copy(reductionPlan = rp.copy(startMinutes = mins, targetMinutes = newTarget))
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = lbl,
+                                color = if (active) DetoxColors.OnLight else DetoxColors.InkSecondary,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Text("Hedef süre: ${formatMinutesTr(rp.targetMinutes)}", color = DetoxColors.Ink, fontSize = 13.sp)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(60 to "1s", 90 to "1.5s", 120 to "2s", 150 to "2.5s", 180 to "3s").forEach { (mins, lbl) ->
+                        val active = rp.targetMinutes == mins
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) DetoxColors.Ink else DetoxColors.SurfaceElevated)
+                                .clickable {
+                                    val newStart = rp.startMinutes.coerceAtLeast(mins)
+                                    tryUpdatePolicy(
+                                        policy.copy(reductionPlan = rp.copy(startMinutes = newStart, targetMinutes = mins))
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = lbl,
+                                color = if (active) DetoxColors.OnLight else DetoxColors.InkSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Text("Azaltma süresi", color = DetoxColors.Ink, fontSize = 13.sp)
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(7, 14, 21, 30).forEach { days ->
+                        val active = rp.durationDays == days
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (active) DetoxColors.Ink else DetoxColors.SurfaceElevated)
+                                .clickable {
+                                    tryUpdatePolicy(policy.copy(reductionPlan = rp.copy(durationDays = days)))
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "$days gün",
+                                color = if (active) DetoxColors.OnLight else DetoxColors.InkSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        }
+                    }
+                }
+
+                // Trajectory preview bar
+                Spacer(Modifier.height(12.dp))
+                val midMins = (rp.startMinutes + rp.targetMinutes) / 2
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(DetoxColors.SurfaceElevated)
+                        .border(1.dp, DetoxColors.Hairline, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("1. Gün: ${formatMinutesTr(rp.startMinutes)}", color = DetoxColors.InkSecondary, fontSize = 11.5.sp)
+                    Text("→ ${formatMinutesTr(midMins)} →", color = DetoxColors.InkMuted, fontSize = 11.5.sp)
+                    Text("${rp.durationDays}. Gün: ${formatMinutesTr(rp.targetMinutes)}", color = DetoxColors.Ink, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
 
         Spacer(Modifier.height(14.dp))
 
-        // Strict protection & night lock
+        // LAUNCH FRICTION ("Açılış Freni") CARD
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -211,57 +414,113 @@ fun RulesScreen(
                 .border(1.dp, DetoxColors.Hairline, RoundedCornerShape(16.dp))
                 .padding(18.dp)
         ) {
-            Text("Kilit seçenekleri", color = DetoxColors.Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(8.dp))
-
             ToggleRow(
-                title = "Katı koruma",
-                subtitle = "Süre dolmuşken limit artırmayı ve kural gevşetmeyi engeller",
-                checked = policy.strictMode,
-                onCheckedChange = { tryUpdatePolicy(policy.copy(strictMode = it)) }
+                title = "Uygulama açılış freni",
+                subtitle = "Limit içindeyken bile seçili uygulamalara girmeden önce kısa bekleme ekranı gösterir",
+                checked = policy.frictionEnabled,
+                onCheckedChange = { onPolicyChange(policy.copy(frictionEnabled = it)) }
             )
 
-            ToggleRow(
-                title = "Gece kilidi (${formatClockMinute(policy.nightStartMinute)} – ${formatClockMinute(policy.nightEndMinute)})",
-                subtitle = "Belirlenen saatlerde otomatik zorunlu mod",
-                checked = policy.nightLockEnabled,
-                onCheckedChange = { tryUpdatePolicy(policy.copy(nightLockEnabled = it)) }
-            )
-
-            if (policy.nightLockEnabled) {
-                Spacer(Modifier.height(4.dp))
+            if (policy.frictionEnabled) {
+                Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    val nightPresets = listOf(
-                        Triple(22 * 60 + 30, 7 * 60, "22:30 – 07:00"),
-                        Triple(23 * 60 + 30, 7 * 60, "23:30 – 07:00"),
-                        Triple(0, 8 * 60, "00:00 – 08:00")
-                    )
-                    nightPresets.forEach { (st, en, lbl) ->
-                        val sel = policy.nightStartMinute == st && policy.nightEndMinute == en
+                    listOf(5, 7, 10, 15).forEach { secs ->
+                        val active = policy.frictionSeconds == secs
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .height(34.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(if (sel) DetoxColors.Ink else DetoxColors.SurfaceElevated)
-                                .clickable { tryUpdatePolicy(policy.copy(nightStartMinute = st, nightEndMinute = en)) }
-                                .padding(vertical = 7.dp),
+                                .background(if (active) DetoxColors.Ink else DetoxColors.SurfaceElevated)
+                                .clickable { onPolicyChange(policy.copy(frictionSeconds = secs)) },
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = lbl,
-                                color = if (sel) DetoxColors.OnLight else DetoxColors.InkSecondary,
-                                fontSize = 10.5.sp,
-                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal
+                                text = "$secs sn",
+                                color = if (active) DetoxColors.OnLight else DetoxColors.InkSecondary,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
                             )
                         }
                     }
                 }
                 Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(DetoxColors.SurfaceElevated)
+                        .clickable { showFrictionPicker = true }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("Fren uygulananlar", color = DetoxColors.Ink, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                        Text("${policy.frictionPackages.size} uygulama seçili", color = DetoxColors.InkMuted, fontSize = 11.5.sp)
+                    }
+                    Text("Düzenle", color = DetoxColors.Ink, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                }
             }
+        }
 
+        Spacer(Modifier.height(14.dp))
+
+        // PERSONAL GOAL NOTE CARD
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(DetoxColors.Surface)
+                .border(1.dp, DetoxColors.Hairline, RoundedCornerShape(16.dp))
+                .padding(18.dp)
+        ) {
+            Text("Kişisel hedef notu", color = DetoxColors.Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Kilit ve açılış freni ekranlarında sana görünür.",
+                color = DetoxColors.InkMuted,
+                fontSize = 12.sp
+            )
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = goalInput,
+                onValueChange = {
+                    val trimmed = it.take(100)
+                    goalInput = trimmed
+                    onGoalNoteChange(trimmed)
+                },
+                placeholder = { Text("Örn: Sınav için odaklan, 23:00'te uyu", color = DetoxColors.InkMuted, fontSize = 13.sp) },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        // Strict protection & PIN
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(DetoxColors.Surface)
+                .border(1.dp, DetoxColors.Hairline, RoundedCornerShape(16.dp))
+                .padding(18.dp)
+        ) {
+            Text("Koruma", color = DetoxColors.Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(8.dp))
+
+            ToggleRow(
+                title = "Katı koruma",
+                subtitle = "Süre dolmuşken limit artırmayı, odak iptalini ve kural gevşetmeyi engeller",
+                checked = policy.strictMode,
+                onCheckedChange = { tryUpdatePolicy(policy.copy(strictMode = it)) }
+            )
+
+            Spacer(Modifier.height(6.dp))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -300,7 +559,13 @@ fun RulesScreen(
                 .border(1.dp, DetoxColors.Hairline, RoundedCornerShape(16.dp))
                 .padding(18.dp)
         ) {
-            Text("İzinli uygulamalar", color = DetoxColors.Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text("Zorunlu uygulamalar", color = DetoxColors.Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "Odak veya günlük kilit aktifken yalnızca bunlar açık kalır.",
+                color = DetoxColors.InkMuted,
+                fontSize = 12.sp
+            )
             Spacer(Modifier.height(12.dp))
 
             val pm = context.packageManager
@@ -320,7 +585,7 @@ fun RulesScreen(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
                         .background(DetoxColors.Ink)
-                        .clickable { showAppPicker = true }
+                        .clickable { showEssentialPicker = true }
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -353,13 +618,26 @@ fun RulesScreen(
         Spacer(Modifier.height(22.dp))
     }
 
-    if (showAppPicker) {
-        EssentialAppPickerDialog(
-            currentEssentials = policy.essentialPackages,
-            onDismiss = { showAppPicker = false },
+    if (showEssentialPicker) {
+        AppMultiPickerDialog(
+            title = "Zorunlu uygulamalar",
+            currentSelection = policy.essentialPackages,
+            onDismiss = { showEssentialPicker = false },
             onSave = { updated ->
                 tryUpdatePolicy(policy.copy(essentialPackages = updated))
-                showAppPicker = false
+                showEssentialPicker = false
+            }
+        )
+    }
+
+    if (showFrictionPicker) {
+        AppMultiPickerDialog(
+            title = "Açılış freni uygulamaları",
+            currentSelection = policy.frictionPackages,
+            onDismiss = { showFrictionPicker = false },
+            onSave = { updated ->
+                onPolicyChange(policy.copy(frictionPackages = updated))
+                showFrictionPicker = false
             }
         )
     }
@@ -387,13 +665,13 @@ private fun ToggleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 7.dp),
+            .padding(vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
             Text(title, color = DetoxColors.Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-            Text(subtitle, color = DetoxColors.InkSecondary, fontSize = 11.5.sp)
+            Text(subtitle, color = DetoxColors.InkSecondary, fontSize = 11.5.sp, lineHeight = 16.sp)
         }
         Switch(
             checked = checked,
@@ -454,14 +732,15 @@ private fun PermRow(label: String, granted: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun EssentialAppPickerDialog(
-    currentEssentials: Set<String>,
+private fun AppMultiPickerDialog(
+    title: String,
+    currentSelection: Set<String>,
     onDismiss: () -> Unit,
     onSave: (Set<String>) -> Unit
 ) {
     val context = LocalContext.current
-    val allApps = remember { UsageTracker.listLaunchableApps(context, currentEssentials) }
-    var selected by remember { mutableStateOf(currentEssentials) }
+    val allApps = remember { UsageTracker.listLaunchableApps(context, currentSelection) }
+    var selected by remember { mutableStateOf(currentSelection) }
     var search by remember { mutableStateOf("") }
 
     val filtered = remember(search, allApps) {
@@ -472,7 +751,7 @@ private fun EssentialAppPickerDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = DetoxColors.SurfaceElevated,
-        title = { Text("İzinli uygulamalar", color = DetoxColors.Ink) },
+        title = { Text(title, color = DetoxColors.Ink) },
         text = {
             Column {
                 OutlinedTextField(
@@ -548,7 +827,7 @@ private fun PinSetupDialog(
         text = {
             Column {
                 Text(
-                    "Acil durum erişimi için 4 haneli bir kod belirleyebilirsin.",
+                    "Acil durum erişimi ve odak kilidi için 4 haneli kod belirleyebilirsin.",
                     color = DetoxColors.InkSecondary,
                     fontSize = 13.sp
                 )
