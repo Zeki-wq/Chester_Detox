@@ -62,6 +62,7 @@ import com.chester.detox.engine.UpdateCheckResult
 import com.chester.detox.engine.UsageTracker
 import com.chester.detox.model.AccessRequest
 import com.chester.detox.model.UsageSummary
+import com.chester.detox.service.DetoxMonitorService
 import com.chester.detox.ui.screens.DashboardScreen
 import com.chester.detox.ui.screens.EssentialModeScreen
 import com.chester.detox.ui.screens.OnboardingScreen
@@ -144,6 +145,7 @@ private fun ChesterDetoxApp(resumeTick: Int, externalTab: Int) {
         perms = PermissionHelper.checkAll(context)
         policy = store.loadPolicy(systemEssentials)
         if (perms.usageAccess) {
+            DetoxMonitorService.ensureStarted(context)
             val u = UsageTracker.queryTodayUsage(context)
             usage = u
             store.recordTodayUsageMinutes((u.totalUsedSeconds / 60L).toInt())

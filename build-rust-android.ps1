@@ -1,4 +1,4 @@
-﻿# Cross-compiles rust-core into native Android ARM64 library (libchester_detox_core.so)
+# Cross-compiles rust-core into native Android ARM64 library (libchester_detox_core.so)
 $ErrorActionPreference = "Stop"
 
 $sdk = "$env:LOCALAPPDATA\Android\Sdk"

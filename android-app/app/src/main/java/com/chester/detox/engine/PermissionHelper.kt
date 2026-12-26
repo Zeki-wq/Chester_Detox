@@ -20,7 +20,8 @@ data class PermissionStatus(
     val batteryExempt: Boolean,
     val deviceAdminEnabled: Boolean
 ) {
-    val coreReady: Boolean get() = usageAccess && accessibilityEnabled && overlayAllowed
+    /** Core protection works immediately without AccessibilityService (avoids Android 13+ restricted setting). */
+    val coreReady: Boolean get() = usageAccess && overlayAllowed
 }
 
 object PermissionHelper {
@@ -75,6 +76,14 @@ object PermissionHelper {
 
     fun openAccessibilitySettings(context: Context) {
         val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try { context.startActivity(intent) } catch (_: Throwable) {}
+    }
+
+    fun openAppDetailsSettings(context: Context) {
+        val intent = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${context.packageName}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         try { context.startActivity(intent) } catch (_: Throwable) {}
     }
 

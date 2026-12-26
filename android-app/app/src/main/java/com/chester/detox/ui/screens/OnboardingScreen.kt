@@ -1,6 +1,7 @@
 package com.chester.detox.ui.screens
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,9 +33,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.chester.detox.R
 import com.chester.detox.engine.PermissionHelper
 import com.chester.detox.engine.PermissionStatus
 import com.chester.detox.model.DetoxPolicy
@@ -73,7 +76,15 @@ fun OnboardingScreen(
             }
         }
 
-        Spacer(Modifier.height(34.dp))
+        Spacer(Modifier.height(26.dp))
+
+        Image(
+            painter = painterResource(R.drawable.chester_brand_logo),
+            contentDescription = "Chester Detox",
+            modifier = Modifier.size(56.dp)
+        )
+
+        Spacer(Modifier.height(16.dp))
 
         AnimatedContent(
             targetState = step,
@@ -195,33 +206,27 @@ fun OnboardingScreen(
                         )
                         Spacer(Modifier.height(10.dp))
                         Text(
-                            text = "Süre ölçümü ve kilitleme için bu izinleri bir kez açman yeterli.",
+                            text = "Sadece 2 temel izin yeterli. Android kısıtlı ayar engeline takılmaz.",
                             color = DetoxColors.InkSecondary,
                             fontSize = 14.5.sp
                         )
                         Spacer(Modifier.height(24.dp))
 
                         OnboardingPermCard(
-                            title = "Kullanım erişimi",
+                            title = "1. Kullanım erişimi",
                             subtitle = "Günlük toplam ekran süresini hesaplar",
                             granted = perms.usageAccess
                         ) { PermissionHelper.openUsageAccessSettings(context) }
 
                         OnboardingPermCard(
-                            title = "Erişilebilirlik servisi",
-                            subtitle = "Süre dolunca izinli olmayan uygulamaları kapatır",
-                            granted = perms.accessibilityEnabled
-                        ) { PermissionHelper.openAccessibilitySettings(context) }
-
-                        OnboardingPermCard(
-                            title = "Üstte gösterme",
-                            subtitle = "Kilit ekranının anında görünmesini sağlar",
+                            title = "2. Üstte gösterme",
+                            subtitle = "Süre dolunca kilit ekranını anında açar",
                             granted = perms.overlayAllowed
                         ) { PermissionHelper.openOverlaySettings(context) }
 
                         OnboardingPermCard(
-                            title = "Pil optimizasyonu muafiyeti",
-                            subtitle = "Sistemin servisi arka planda durdurmasını önler",
+                            title = "3. Pil muafiyeti (önerilir)",
+                            subtitle = "Sistemin servisi arka planda kapatmasını önler",
                             granted = perms.batteryExempt
                         ) { PermissionHelper.requestIgnoreBatteryOptimizations(context) }
                     }

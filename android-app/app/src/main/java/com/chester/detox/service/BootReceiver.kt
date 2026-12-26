@@ -14,6 +14,7 @@ class BootReceiver : BroadcastReceiver() {
             }
             Intent.ACTION_BOOT_COMPLETED -> {
                 store.updateClockAnchorAndCheckTamper()
+                DetoxMonitorService.ensureStarted(context)
             }
         }
     }
