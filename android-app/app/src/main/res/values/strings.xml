@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Chester Detox</string>
+    <string name="accessibility_service_label">Chester Detox Kilit Kalkanı</string>
+    <string name="accessibility_service_description">Günlük ekran süresi dolduğunda sosyal medya ve oyunları engelleyip yalnızca zorunlu uygulamalara izin verir. Hiçbir kişisel veri internet ortamına gönderilmez.</string>
+    <string name="device_admin_label">Chester Detox Kaldırma Koruması</string>
+    <string name="device_admin_desc">Katı Mod aktifken uygulamanın dürtüsel olarak silinmesini engeller.</string>
+</resources>

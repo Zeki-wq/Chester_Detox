@@ -1,0 +1,17 @@
+# Rust build artifacts
+/rust-core/target/
+**/*.rs.bk
+
+# Release APK artifacts (published via GitHub Releases)
+/dist/
+
+# Android / Gradle build artifacts
+/android-app/.gradle/
+/android-app/build/
+/android-app/app/build/
+/android-app/local.properties
+*.iml
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
