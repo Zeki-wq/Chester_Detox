@@ -1,4 +1,4 @@
-# Cross-compiles rust-core into native Android ARM64 library (libchester_detox_core.so)
+﻿# Cross-compiles rust-core into native Android ARM64 library (libchester_detox_core.so)
 $ErrorActionPreference = "Stop"
 
 $sdk = "$env:LOCALAPPDATA\Android\Sdk"
@@ -16,6 +16,7 @@ Write-Host "Rust aarch64-linux-android hedefi ekleniyor..." -ForegroundColor Cya
 rustup target add aarch64-linux-android
 
 $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = $clang
+$env:CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS = "-C link-arg=-Wl,-z,max-page-size=16384"
 Push-Location "$PSScriptRoot\rust-core"
 try {
     cargo build --release --target aarch64-linux-android

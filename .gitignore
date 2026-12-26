@@ -2,8 +2,11 @@
 /rust-core/target/
 **/*.rs.bk
 
-# Release APK artifacts (published via GitHub Releases)
+# Release APK & private signing keystore
 /dist/
+/keystore/
+*.jks
+*.keystore
 
 # Android / Gradle build artifacts
 /android-app/.gradle/

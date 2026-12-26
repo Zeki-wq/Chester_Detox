@@ -11,15 +11,37 @@ android {
         applicationId = "com.chester.detox"
         minSdk = 26
         targetSdk = 35
-        versionCode = 100
-        versionName = "1.0.0"
+        versionCode = 101
+        versionName = "1.0.1"
 
         buildConfigField("String", "UPDATE_REPO", "\"Zeki-wq/Chester_Detox\"")
+    }
+
+    signingConfigs {
+        create("release") {
+            val ksFile = rootProject.file("../keystore/chester-detox-release.jks")
+            if (ksFile.exists()) {
+                storeFile = ksFile
+                storePassword = System.getenv("CHESTER_KS_PASS") ?: "chesterdetox2026"
+                keyAlias = "chesterdetox"
+                keyPassword = System.getenv("CHESTER_KEY_PASS") ?: "chesterdetox2026"
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            isShrinkResources = false
+            val ksFile = rootProject.file("../keystore/chester-detox-release.jks")
+            signingConfig = if (ksFile.exists()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
