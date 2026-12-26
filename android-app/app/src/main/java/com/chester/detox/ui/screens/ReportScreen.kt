@@ -23,13 +23,11 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -65,9 +63,6 @@ fun ReportScreen(
     val scope = rememberCoroutineScope()
 
     var checking by remember { mutableStateOf(false) }
-    var downloading by remember { mutableStateOf(false) }
-    var downloadProgress by remember { mutableFloatStateOf(0f) }
-    var downloadError by remember { mutableStateOf<String?>(null) }
     var showRepoDialog by remember { mutableStateOf(false) }
 
     val underLimitDays = history.count { it.usedMinutes in 1..it.limitMinutes }
@@ -255,52 +250,23 @@ fun ReportScreen(
                     )
                     Spacer(Modifier.height(12.dp))
 
-                    if (downloading) {
-                        LinearProgressIndicator(
-                            progress = { downloadProgress },
-                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-                            color = DetoxColors.Ink,
-                            trackColor = DetoxColors.Track
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(DetoxColors.Ink)
+                            .clickable {
+                                AppUpdater.openDownload(context, res.apkUrl ?: res.releasePageUrl)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Yeni sürümü indir",
+                            color = DetoxColors.OnLight,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
                         )
-                        Spacer(Modifier.height(6.dp))
-                        Text("İndiriliyor %${(downloadProgress * 100).toInt()}", color = DetoxColors.InkSecondary, fontSize = 12.sp)
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(46.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(DetoxColors.Ink)
-                                .clickable {
-                                    val url = res.apkUrl
-                                    if (url != null) {
-                                        downloading = true
-                                        downloadError = null
-                                        scope.launch {
-                                            val dl = AppUpdater.downloadApk(context, url) { p -> downloadProgress = p }
-                                            downloading = false
-                                            dl.onSuccess { file ->
-                                                val ok = AppUpdater.installDownloadedApk(context, file)
-                                                if (!ok) {
-                                                    downloadError = "Bilinmeyen uygulama yükleme iznini açıp tekrar dene."
-                                                }
-                                            }.onFailure { err ->
-                                                downloadError = "İndirme hatası: ${err.localizedMessage}"
-                                            }
-                                        }
-                                    } else {
-                                        AppUpdater.openReleasePage(context, res.releasePageUrl)
-                                    }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = if (res.apkUrl != null) "İndir ve kur" else "Sürüm sayfasını aç",
-                                color = DetoxColors.OnLight,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
                     }
                 }
 
@@ -313,7 +279,6 @@ fun ReportScreen(
                     Spacer(Modifier.height(12.dp))
                     CheckUpdateButton(checking) {
                         checking = true
-                        downloadError = null
                         scope.launch {
                             onUpdateResult(AppUpdater.checkLatestRelease(updateRepo))
                             checking = false
@@ -326,7 +291,6 @@ fun ReportScreen(
                     Spacer(Modifier.height(12.dp))
                     CheckUpdateButton(checking) {
                         checking = true
-                        downloadError = null
                         scope.launch {
                             onUpdateResult(AppUpdater.checkLatestRelease(updateRepo))
                             checking = false
@@ -339,18 +303,12 @@ fun ReportScreen(
                     Spacer(Modifier.height(12.dp))
                     CheckUpdateButton(checking) {
                         checking = true
-                        downloadError = null
                         scope.launch {
                             onUpdateResult(AppUpdater.checkLatestRelease(updateRepo))
                             checking = false
                         }
                     }
                 }
-            }
-
-            if (downloadError != null) {
-                Spacer(Modifier.height(8.dp))
-                Text(downloadError!!, color = DetoxColors.Signal, fontSize = 11.5.sp)
             }
         }
 

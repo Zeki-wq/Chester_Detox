@@ -216,16 +216,9 @@ fun RulesScreen(
 
             ToggleRow(
                 title = "Katı koruma",
-                subtitle = "Ayarlar/durmaya zorlama ve limit artırmayı engeller",
+                subtitle = "Süre dolmuşken limit artırmayı ve kural gevşetmeyi engeller",
                 checked = policy.strictMode,
                 onCheckedChange = { tryUpdatePolicy(policy.copy(strictMode = it)) }
-            )
-
-            ToggleRow(
-                title = "Kaldırma koruması",
-                subtitle = if (perms.deviceAdminEnabled) "Cihaz yöneticisi aktif" else "Uygulamayı silmeyi engeller",
-                checked = perms.deviceAdminEnabled,
-                onCheckedChange = { PermissionHelper.requestDeviceAdmin(context) }
             )
 
             ToggleRow(
@@ -349,39 +342,12 @@ fun RulesScreen(
                 .border(1.dp, DetoxColors.Hairline, RoundedCornerShape(16.dp))
                 .padding(18.dp)
         ) {
-            Text("Temel izinler", color = DetoxColors.Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Text("İzinler", color = DetoxColors.Ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(10.dp))
 
             PermRow("Kullanım erişimi", perms.usageAccess) { PermissionHelper.openUsageAccessSettings(context) }
             PermRow("Üstte gösterme", perms.overlayAllowed) { PermissionHelper.openOverlaySettings(context) }
-            PermRow("Pil optimizasyonu muafiyeti", perms.batteryExempt) { PermissionHelper.requestIgnoreBatteryOptimizations(context) }
-
-            Spacer(Modifier.height(12.dp))
-            Text("Ekstra koruma (isteğe bağlı)", color = DetoxColors.InkSecondary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
-            Spacer(Modifier.height(6.dp))
-            PermRow("Erişilebilirlik (Ayarlar kilidi)", perms.accessibilityEnabled) { PermissionHelper.openAccessibilitySettings(context) }
-            if (!perms.accessibilityEnabled) {
-                Spacer(Modifier.height(6.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(DetoxColors.SurfaceElevated)
-                        .border(1.dp, DetoxColors.Hairline, RoundedCornerShape(10.dp))
-                        .clickable { PermissionHelper.openAppDetailsSettings(context) }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Android kısıtlarsa: Uygulama Bilgisi → Sağ üst ⋮ → Kısıtlı ayarlara izin ver",
-                        color = DetoxColors.InkMuted,
-                        fontSize = 11.5.sp,
-                        modifier = Modifier.weight(1f).padding(end = 8.dp)
-                    )
-                    Text("Aç", color = DetoxColors.Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
+            PermRow("Pil ayarı (arka plan)", perms.batteryExempt) { PermissionHelper.openBatterySettings(context) }
         }
 
         Spacer(Modifier.height(22.dp))

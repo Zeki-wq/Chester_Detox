@@ -225,10 +225,10 @@ fun OnboardingScreen(
                         ) { PermissionHelper.openOverlaySettings(context) }
 
                         OnboardingPermCard(
-                            title = "3. Pil muafiyeti (önerilir)",
+                            title = "3. Pil ayarı (önerilir)",
                             subtitle = "Sistemin servisi arka planda kapatmasını önler",
                             granted = perms.batteryExempt
-                        ) { PermissionHelper.requestIgnoreBatteryOptimizations(context) }
+                        ) { PermissionHelper.openBatterySettings(context) }
                     }
                 }
             }
